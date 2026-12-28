@@ -19,6 +19,7 @@ import { User, onAuthStateChanged, signOut as fbSignOut } from 'firebase/auth';
 import { doc, getDoc, serverTimestamp, setDoc } from 'firebase/firestore';
 
 import { auth, db } from '@/lib/firebase';
+import { publishToIndex } from '@/lib/codetrail-index';
 import { UserProfile, StreakSnapshot } from '@/lib/account-types';
 
 const LOADING_TIMEOUT_MS = 10_000;
@@ -125,54 +126,21 @@ export function useAuth() {
     };
   }, [user]);
 
-  // Self-heal the public usersByLogin index. The auth-callback writes
-  // this doc on sign-in, but users who signed in BEFORE that write was
-  // added (commit 58efcf2) never got one. Without it, the add-friend
-  // flow can't resolve "is @davephoenix360 on CodeTrail?" and the
-  // friend's `isOnCodeTrail` flag gets set to false.
+  // Keep the user's lookup-index entry present and current. Sign-in writes
+  // it too, but users who signed in before the index existed need this.
+  // Best-effort: a missing entry only means friends see "not on CodeTrail".
   //
-  // This effect runs after the profile loads and writes the doc if
-  // it's missing. Idempotent: setDoc with merge:true is a no-op when
-  // the doc already exists. Best-effort: errors are swallowed so a
-  // non-critical index never breaks the app.
-  //
-  // The dep is keyed on `login` so a Firestore update that changes
-  // other fields (streak data, last seen, etc.) doesn't re-trigger
-  // the write. Login only changes on actual account switch.
+  // Keyed on the published fields so other profile changes (streak data,
+  // last seen, etc.) don't re-trigger the write.
+  const { uid, githubId, login, avatarUrl } = userProfile ?? {};
   useEffect(() => {
-    const profile = userProfile;
-    if (!profile?.login || !profile?.uid || !profile?.avatarUrl) return;
-
-    let cancelled = false;
-    void (async () => {
-      try {
-        await setDoc(
-          doc(db, 'usersByLogin', profile.login.toLowerCase()),
-          {
-            uid: profile.uid,
-            login: profile.login,
-            avatarUrl: profile.avatarUrl,
-            addedAt: serverTimestamp(),
-          },
-          { merge: true },
-        );
-        if (!cancelled && __DEV__) {
-          console.log('[useAuth] usersByLogin ensured for', profile.login);
-        }
-      } catch (e) {
-        // Non-fatal. A missing or stale index just means the add-friend
-        // lookup returns "not on CodeTrail" for us. The user can sign
-        // out and back in to retry, or an admin can repair manually.
-        if (__DEV__) {
-          console.warn('[useAuth] self-heal usersByLogin failed (non-fatal):', e);
-        }
+    if (!uid || !githubId || !login || !avatarUrl) return;
+    publishToIndex({ uid, githubId, login, avatarUrl }).catch((e: unknown) => {
+      if (__DEV__) {
+        console.warn('[useAuth] could not refresh the lookup index (non-fatal):', e);
       }
-    })();
-
-    return () => {
-      cancelled = true;
-    };
-  }, [userProfile?.login, userProfile?.uid, userProfile?.avatarUrl]);
+    });
+  }, [uid, githubId, login, avatarUrl]);
 
   /**
    * Reload the user profile from Firestore. Call after any profile

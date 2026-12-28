@@ -55,9 +55,9 @@ import {
 } from '@/lib/auth-callback';
 
 const { GITHUB_OAUTH_CLIENT_ID, EXCHANGE_URL, REDIRECT_URI } = AUTH_CONSTANTS;
-// Same scopes we asked for originally. `read:user` + `user:email` for identity,
-// `public_repo` so we can later list the user's repos to track.
-const GITHUB_SCOPES = ['read:user', 'user:email', 'public_repo'];
+// Read-only identity scopes. Public repos and commits need no scope at all;
+// don't add `public_repo`, which would let our stored tokens WRITE to users' repos.
+const GITHUB_SCOPES = ['read:user', 'user:email'];
 
 // Ensure WebBrowser is ready to complete the auth session handoff.
 // This is safe to call multiple times.

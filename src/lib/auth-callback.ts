@@ -36,6 +36,7 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import { GithubAuthProvider, signInWithCredential } from 'firebase/auth';
 import { doc, getDoc, serverTimestamp, setDoc } from 'firebase/firestore';
 
+import { publishToIndex } from './codetrail-index';
 import { auth, db } from './firebase';
 import { getCurrentUser, GitHubApiError, type GitHubUser } from './github-api';
 
@@ -279,30 +280,18 @@ export async function processAuthCallback(
       };
     }
 
-    // 8. Maintain the public reverse-lookup index. Maps `githubLogin` →
-    //    `uid` so the add-friend flow can ask "is @X on CodeTrail?"
-    //    without a server-side hop. Public-read (per firestore.rules).
-    //    Only the owning user can create their own entry. Doc ID is
-    //    lowercased so lookups are case-insensitive (GitHub logins are
-    //    case-insensitive on the platform).
+    // 8. Publish to the lookup index so friends can find this user.
     try {
-      await setDoc(
-        doc(db, 'usersByLogin', profile.login.toLowerCase()),
-        {
-          uid,
-          login: profile.login,
-          avatarUrl: profile.avatarUrl,
-          addedAt: serverTimestamp(),
-        },
-        { merge: true },
-      );
+      await publishToIndex({
+        uid,
+        githubId: profile.id,
+        login: profile.login,
+        avatarUrl: profile.avatarUrl,
+      });
     } catch (e) {
-      // Non-fatal — the user can still sign in and use the app. The lookup
-      // just won't be able to find them. Log it for diagnosis.
-      console.warn(
-        '[codetrail] failed to write usersByLogin index (non-fatal):',
-        e,
-      );
+      // Non-fatal — the user can still sign in and use the app. useAuth
+      // retries on the next visit.
+      console.warn('[codetrail] failed to publish to the lookup index (non-fatal):', e);
     }
 
     return isNewUser

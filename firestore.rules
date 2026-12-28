@@ -6,46 +6,40 @@ rules_version = '2';
 //   users/{uid}                              — user profile (single GitHub account)
 //   users/{uid}/trackedRepos/{repoId}        — repos the user is tracking for streak
 //   users/{uid}/friends/{githubId}           — friends added by the user (Phase 3)
-//   usersByLogin/{login}                     — PUBLIC reverse-lookup index
-//                                             githubLogin → uid. Used by the
-//                                             add-friend flow to check whether
-//                                             a GitHub user is also on CodeTrail.
+//   usersByGithubId/{githubId}               — lookup index: GitHub ID → uid.
+//                                             Used by the add-friend flow to
+//                                             check whether a GitHub user is
+//                                             also on CodeTrail.
 //
 // All access is denied by default. A user can only read/write their own
-// documents, with one public exception: `usersByLogin` is readable by anyone
-// so we can resolve "is @tino on CodeTrail?" without server-side hops.
-// The privacy tradeoff: knowing a GitHub login maps to some CodeTrail uid.
-// Mitigated by GitHub's large ID space; we'll move this behind a worker
-// with Firebase Admin SDK in v2.0 (it's the same fix we deferred for the
-// old `githubAccounts` collection).
+// documents, with one exception: any signed-in user can look up a single
+// `usersByGithubId` entry by ID. The collection can't be listed.
+//
+// The index replaced `usersByLogin`, which anyone could claim: a login isn't
+// in the Firebase sign-in token, so rules couldn't check who owned it. The
+// GitHub ID is in the token.
+//
+// Test changes with `npm run test:rules` before deploying.
 //
 // The access token lives on the user profile doc itself
 // (`users/{uid}.githubAccessToken`). When we add multi-account (deferred to
 // v2.0), the token will move to a per-account subcollection.
 //
-// Tracked repos and friends use GitHub numeric `id` (not `fullName` / `login`)
-// as the doc ID — see skill `firestore-doc-id-constraints`. (For `usersByLogin`,
-// the doc ID IS the login; logins are always URL-safe ASCII so this is fine.)
+// Tracked repos, friends and the index use GitHub numeric `id` (not
+// `fullName` / `login`) as the doc ID — see skill `firestore-doc-id-constraints`.
 service cloud.firestore {
   match /databases/{database}/documents {
 
-    // ---- Public reverse-lookup: GitHub login → CodeTrail uid ----
-    // Anyone can read (to check "is my friend on CodeTrail?"). Only the
-    // owning authenticated user can create OR update their own entry —
-    // updates are required for the self-heal flow (use-auth.ts) which
-    // runs `setDoc(...{ merge: true })` on every sign-in to ensure the
-    // index doc exists for pre-575e3ac users. The auth check on
-    // `request.resource.data.uid == request.auth.uid` ensures a user
-    // can only write their own entry, never someone else's. (Login
-    // changes on GitHub are rare and out of scope for MVP; admin can
-    // clean up if needed.)
-    match /usersByLogin/{login} {
-      allow read: if true;
-      allow create: if request.auth != null
-                    && request.resource.data.uid == request.auth.uid;
-      allow update: if request.auth != null
-                    && request.resource.data.uid == request.auth.uid;
-      allow delete: if false;
+    // ---- Lookup index: GitHub ID → CodeTrail uid ----
+    // The doc ID must be the GitHub ID that Firebase verified at sign-in, so
+    // nobody can write, or claim in advance, someone else's entry.
+    match /usersByGithubId/{githubId} {
+      allow get: if request.auth != null;
+      allow create, update: if request.auth != null
+                    && githubId in request.auth.token.firebase.identities['github.com']
+                    && request.resource.data.uid == request.auth.uid
+                    && request.resource.data.keys().hasOnly(
+                         ['uid', 'githubId', 'login', 'avatarUrl', 'updatedAt']);
     }
 
     // User profile: only the owning user can read or write.

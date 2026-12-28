@@ -79,7 +79,7 @@ GitHub OAuth apps require HTTPS callback URLs (not custom schemes). The Worker a
 
 - Don't run `eas build` directly — let user trigger
 - Don't push to GitHub without explicit user approval
-- Don't modify `firestore.rules` without testing locally first
+- Don't modify `firestore.rules` without testing locally first (`npm run test:rules`, needs Java 21+)
 - Don't bump Expo SDK version without checking all native modules
 - Don't add new top-level dependencies without checking if it's already in the dep tree
 - Don't use `makeRedirectUri` for OAuth callbacks (GitHub rejects custom schemes)
@@ -120,6 +120,7 @@ npx expo start --tunnel       # Start Metro with ngrok tunnel
 npx tsc --noEmit              # Typecheck
 npx expo lint                 # Lint
 npm test                      # Tests
+npm run test:rules            # Firestore rules tests (emulator)
 
 # Build (USER TRIGGERS)
 eas build --profile development --platform android

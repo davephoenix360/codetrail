@@ -86,7 +86,9 @@ All three are called by the app via `src/lib/github-api.ts` (which adds the acce
 2. Copy the contents of `firestore.rules` from this repo and paste it in.
 3. Publish.
 
-The rules deny everything by default, then allow each user to read/write their own `users/{uid}` doc and `users/{uid}/trackedRepos/{repoId}` subcollection. No public reads, no cross-user access, no admin SDK in the client.
+The rules deny everything by default, then allow each user to read/write their own `users/{uid}` doc and its subcollections. The one cross-user read is `usersByGithubId/{githubId}`, which signed-in users can look up by ID to check whether a friend is on CodeTrail.
+
+Test rule changes with `npm run test:rules` (needs Java 21+).
 
 ### 6. Run it
 

@@ -4,7 +4,7 @@
  * Text input for the username (with or without leading @). On submit:
  *  1. Resolve the GitHub profile (worker /user/lookup) — 404 if no
  *     such user
- *  2. Check if the user is on CodeTrail (public-read usersByLogin)
+ *  2. Check if the user is on CodeTrail (lookup index)
  *  3. Write the friend doc (users/{uid}/friends/{githubId})
  *  4. Navigate back to /friends
  *

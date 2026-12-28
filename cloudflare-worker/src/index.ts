@@ -40,9 +40,8 @@ export interface Env {
 }
 
 // CORS headers — we allow any origin since this is a public proxy endpoint.
-// (The GitHub access tokens the app exchanges are short-lived, scoped to
-// public_repo, and useless to an attacker who intercepts them in flight
-// because they're bound to the user's own GitHub account.)
+// Callers must bring their own GitHub access token. Those tokens don't expire,
+// so treat them as secrets: never log them. We only request read-only scopes.
 const CORS_HEADERS = {
   'Access-Control-Allow-Origin': '*',
   'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',

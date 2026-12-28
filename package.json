@@ -29,6 +29,7 @@
   },
   "devDependencies": {
     "@expo/ngrok": "^4.1.3",
+    "@firebase/rules-unit-testing": "^5.0.2",
     "@types/react": "~19.1.10",
     "eslint": "^9.0.0",
     "eslint-config-expo": "~10.0.0",
@@ -41,7 +42,8 @@
     "ios": "expo run:ios",
     "web": "expo start --web",
     "lint": "expo lint",
-    "test": "vitest run"
+    "test": "vitest run",
+    "test:rules": "npx --yes firebase-tools@15.40.0 emulators:exec --only firestore --project demo-codetrail \"vitest run --config vitest.rules.config.mts\""
   },
   "private": true
 }
