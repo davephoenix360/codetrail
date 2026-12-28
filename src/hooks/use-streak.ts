@@ -39,7 +39,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 
 import { GitHubApiError } from '@/lib/github-api';
-import { loadStreak, type StreakResult } from '@/lib/streak';
+import { loadStreak, shouldPersistStreak, type StreakResult } from '@/lib/streak';
 import type { TrackedRepo } from '@/lib/firebase-repos';
 import type { StreakSnapshot } from '@/lib/account-types';
 
@@ -195,7 +195,8 @@ export function useStreak({
         const data = await loadStreak(accessToken, login, repos, { signal: ac.signal });
         if (ac.signal.aborted) return;
         setState({ status: 'ready', data, fromCache: false });
-        if (onUpdateRef.current) {
+        const savedStreak = cacheRef.current.storedStreakData?.streak ?? 0;
+        if (onUpdateRef.current && shouldPersistStreak(data, savedStreak)) {
           onUpdateRef.current(resultToSnapshot(data));
         }
       } catch (e) {

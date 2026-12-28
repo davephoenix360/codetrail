@@ -6,12 +6,12 @@
  * the device's timezone — so "today" is the user's calendar day, not
  * UTC midnight). The aggregation produces:
  *
- *   - `streak`: consecutive days back from today (or yesterday if today
- *     is empty) that have at least 1 commit to ANY tracked repo.
+ *   - `streak`: days with at least 1 commit to ANY tracked repo, counted
+ *     back from the last ship, bridging single missed days.
  *   - `weekly`: array of 7 entries (today and the 6 days before), with
  *     `date` and `count` for each day. Used by the chart on /repos.
  *   - `byDate`: map of "YYYY-MM-DD" → count, for the full window.
- *   - `totalCommits`: sum across the window.
+ *   - `totalCommits`: sum across those 7 days.
  *
  * The streak rule: any commit to any tracked repo on a given day counts.
  * We don't care WHICH repo; we care that the user shipped something.
@@ -32,14 +32,14 @@ export interface DailyCommitCount {
 }
 
 export interface StreakResult {
-  /** Consecutive days with ≥1 commit, ending at the most recent ship day
+  /** Ship days in the current run (single missed days bridged), ending at the most recent ship day
    *  (which may be today, or up to STREAK_GRACE_DAYS ago). */
   streak: number;
   /** True if the user has shipped at least once today (local time). */
   shippedToday: boolean;
   /** Last 7 days, oldest first → today. Length 7 always. */
   weekly: DailyCommitCount[];
-  /** Sum of all commits in the window. */
+  /** Sum of commits over the last 7 days. */
   totalCommits: number;
   /** When this was computed (ms epoch). Lets the UI show "updated 2m ago". */
   generatedAt: number;
@@ -67,6 +67,8 @@ const DAY_LETTERS = ['S', 'M', 'T', 'W', 'T', 'F', 'S']; // Sunday=0, per JS Dat
  *   - Last ship 1 day ago → streak alive (1 grace used)
  *   - Last ship 2 days ago → streak alive (2 grace used, limit)
  *   - Last ship 3+ days ago → streak broken (over the limit)
+ * The same limit applies between ships, so a run survives one missed day.
+ * Keep in step with cloudflare-worker-notifications/src/streak.ts.
  *
  * 2 was chosen as a balance: forgiving enough that one missed day
  * (sick, busy, weekend) doesn't kill the run, strict enough that a
@@ -114,7 +116,7 @@ function addDays(dateKey: string, days: number): string {
 }
 
 export interface LoadStreakOptions {
-  /** Number of days to look back. Default 30 (covers a month of streak history). */
+  /** Days to look back at first. Widened automatically for longer streaks. */
   days?: number;
   /** IANA timezone, e.g. "America/Edmonton". Default = device. */
   timeZone?: string;
@@ -125,12 +127,13 @@ export interface LoadStreakOptions {
 /**
  * Fetch and aggregate the user's commit activity.
  *
- * For each tracked repo, calls GitHub's commits API in parallel.
- * Aggregates by local date across all repos. Computes streak + weekly.
+ * Starts with a 30-day window. If the streak reaches the edge of the
+ * window it may be longer than we can see, so we widen and reload until
+ * it doesn't. Only users on long streaks pay for the extra requests.
  *
- * Failures for individual repos don't fail the whole load — we record
- * the failed repo names in `reposFailed` and continue. This way, a
- * deleted or private repo doesn't blank out the whole dashboard.
+ * One failed repo (deleted, private) doesn't fail the load; it's listed
+ * in `reposFailed`. If EVERY repo fails we throw: that means we're
+ * offline or the token is bad, not that the user has a 0-day streak.
  */
 export async function loadStreak(
   accessToken: string,
@@ -138,9 +141,31 @@ export async function loadStreak(
   trackedRepos: TrackedRepo[],
   options: LoadStreakOptions = {},
 ): Promise<StreakResult> {
-  const days = options.days ?? 30;
   const timeZone = options.timeZone ?? Intl.DateTimeFormat().resolvedOptions().timeZone;
+  let days = options.days ?? 30;
+  for (;;) {
+    const { result, reachesWindowEdge } = await loadWindow(
+      accessToken,
+      authorLogin,
+      trackedRepos,
+      days,
+      timeZone,
+      options.signal,
+    );
+    if (!reachesWindowEdge) return result;
+    days *= 4;
+  }
+}
 
+/** Load and aggregate one fixed window of `days` local calendar days. */
+async function loadWindow(
+  accessToken: string,
+  authorLogin: string,
+  trackedRepos: TrackedRepo[],
+  days: number,
+  timeZone: string,
+  signal: AbortSignal | undefined,
+): Promise<{ result: StreakResult; reachesWindowEdge: boolean }> {
   // The `since` param for GitHub is exclusive. We pass an ISO string
   // for `days` ago at midnight in the user's local timezone, converted
   // to UTC. So the window covers exactly `days` local calendar days.
@@ -154,7 +179,7 @@ export async function loadStreak(
   // single failure (e.g., a repo was deleted) doesn't kill the others.
   const results = await Promise.allSettled(
     trackedRepos.map(async (repo) => {
-      if (options.signal?.aborted) {
+      if (signal?.aborted) {
         throw new Error('aborted');
       }
       const [owner, name] = repo.repoFullName.split('/');
@@ -165,6 +190,11 @@ export async function loadStreak(
       return { repo, commits };
     }),
   );
+
+  const firstFailure = results.find((r) => r.status === 'rejected');
+  if (firstFailure && results.every((r) => r.status === 'rejected')) {
+    throw firstFailure.reason;
+  }
 
   // Aggregate by local date
   const byDate = new Map<string, number>();
@@ -199,9 +229,9 @@ export async function loadStreak(
   //   1. Walk back from today up to STREAK_GRACE_DAYS + 1 days looking for
   //      a ship day. If we find one within the grace window, that's our
   //      "anchor" — the streak end. If not, the streak is dead (0).
-  //   2. From the anchor, walk back while commits > 0, counting the
-  //      streak. (No grace within the streak itself — once you start a
-  //      run, every day must have a ship.)
+  //   2. From the anchor, walk back counting ship days. A gap of up to
+  //      STREAK_GRACE_DAYS between ships is bridged but not counted, so
+  //      shipping after a missed day extends the run instead of ending it.
   let lastShipDay: string | null = null;
   for (let i = 0; i <= STREAK_GRACE_DAYS; i++) {
     const day = addDays(todayK, -i);
@@ -212,10 +242,18 @@ export async function loadStreak(
   }
 
   let streak = 0;
+  let firstStreakDay = lastShipDay;
   if (lastShipDay !== null) {
     let cursor = lastShipDay;
-    while ((byDate.get(cursor) ?? 0) > 0) {
-      streak++;
+    let gap = 0;
+    while (gap < STREAK_GRACE_DAYS) {
+      if ((byDate.get(cursor) ?? 0) > 0) {
+        streak++;
+        firstStreakDay = cursor;
+        gap = 0;
+      } else {
+        gap++;
+      }
       cursor = addDays(cursor, -1);
     }
   }
@@ -259,7 +297,7 @@ export async function loadStreak(
     weekly.push({ date: key, count: byDate.get(key) ?? 0 });
   }
 
-  const totalCommits = Array.from(byDate.values()).reduce((a, b) => a + b, 0);
+  const totalCommits = weekly.reduce((sum, day) => sum + day.count, 0);
 
   // "Forgot to push?" hint: triggered when the user has NO active streak
   // (last ship > STREAK_GRACE_DAYS ago, OR never) BUT the weekly chart
@@ -293,17 +331,30 @@ export async function loadStreak(
   }
 
   return {
-    streak,
-    shippedToday,
-    weekly,
-    totalCommits,
-    generatedAt: Date.now(),
-    reposScanned,
-    reposFailed,
-    lastShipped,
-    daysSinceLastShip,
-    forgotToPushHint,
+    result: {
+      streak,
+      shippedToday,
+      weekly,
+      totalCommits,
+      generatedAt: Date.now(),
+      reposScanned,
+      reposFailed,
+      lastShipped,
+      daysSinceLastShip,
+      forgotToPushHint,
+    },
+    reachesWindowEdge:
+      firstStreakDay !== null && firstStreakDay <= addDays(sinceK, STREAK_GRACE_DAYS),
   };
+}
+
+/**
+ * Whether a fresh result should replace the saved streak. When some repos
+ * failed to load, a lower number may just be missing data, so keep the
+ * saved one.
+ */
+export function shouldPersistStreak(result: StreakResult, savedStreak: number): boolean {
+  return result.reposFailed.length === 0 || result.streak >= savedStreak;
 }
 
 /**

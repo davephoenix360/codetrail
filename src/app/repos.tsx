@@ -15,6 +15,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
+  AppState,
   FlatList,
   Modal,
   Pressable,
@@ -47,12 +48,26 @@ import { Colors, Radius, Spacing } from '@/constants/theme';
 type LoadState = 'loading' | 'ready' | 'error';
 
 export default function ReposScreen() {
-  const { user, loading, isSignedIn, signOut, githubAccessToken, profileLoaded, userProfile, updateStreak } = useAuth();
+  const { user, loading, isSignedIn, signOut, githubAccessToken, profileLoaded, userProfile, updateStreak, touchLastSeen } = useAuth();
 
   // Register for push notifications + set up tap/receive listeners.
   // The hook handles permission requests, device checks, and persistence
   // of the token + timezone to the user profile. Fires once per uid.
   usePushNotifications(user?.uid ?? null);
+
+  // Record each visit, including returns from the background, so the
+  // "welcome back" push only goes to people who have really been away.
+  // Waits for the profile: writing earlier would create the user doc before
+  // sign-in does, and sign-in would then skip the new-user defaults.
+  const hasProfile = userProfile !== null;
+  useEffect(() => {
+    if (!hasProfile) return;
+    void touchLastSeen();
+    const sub = AppState.addEventListener('change', (state) => {
+      if (state === 'active') void touchLastSeen();
+    });
+    return () => sub.remove();
+  }, [hasProfile, touchLastSeen]);
 
   // Defensive: if a signed-out user lands here, bounce back to /.
   useEffect(() => {

@@ -87,6 +87,16 @@ function log(
 // GitHub API helpers
 // ---------------------------------------------------------------------------
 
+/** A non-2xx GitHub response, with the status for callers that need it. */
+class GitHubHttpError extends Error {
+  constructor(
+    message: string,
+    readonly status: number,
+  ) {
+    super(message);
+  }
+}
+
 /**
  * Make an authenticated call to the GitHub REST API on behalf of a user.
  * Returns the parsed JSON body. Throws a descriptive Error on non-2xx.
@@ -134,7 +144,7 @@ async function callGitHub<T = unknown>(
       }
       throw new Error('GitHub returned 403 (forbidden).');
     }
-    throw new Error(`GitHub API returned HTTP ${response.status}.`);
+    throw new GitHubHttpError(`GitHub API returned HTTP ${response.status}.`, response.status);
   }
 
   return (await response.json()) as T;
@@ -564,15 +574,19 @@ interface GitHubCommitDate {
   date: string; // ISO 8601 from commit.author.date (or commit.committer.date as fallback)
 }
 
+const MAX_COMMIT_PAGES = 20;
+
 /**
  * List a repo's commits authored by the given user, since the given date.
  *
  * We pass `author={login}` so GitHub filters server-side. This returns
  * the user's commits only — no co-authored noise.
  *
- * `per_page=100` is the GitHub max. If a user has more than 100 commits
- * in the window, we get the most recent 100 (GitHub returns them
- * newest-first). For our streak window (30 days), this is plenty.
+ * GitHub returns at most 100 per page, newest first, so we page until a
+ * short page. MAX_COMMIT_PAGES keeps us under Workers' subrequest limit.
+ *
+ * GitHub answers 409 for a repo with no commits at all; that's an empty
+ * list, not a failure.
  */
 async function handleListRepoCommits(
   body: {
@@ -584,10 +598,20 @@ async function handleListRepoCommits(
   },
 ): Promise<Response> {
   const path = `/repos/${encodeURIComponent(body.owner)}/${encodeURIComponent(body.repo)}/commits?author=${encodeURIComponent(body.author)}&since=${encodeURIComponent(body.since)}&per_page=100`;
-  const data = await callGitHub<Array<{
-    sha: string;
-    commit: { author: { date: string } | null; committer: { date: string } | null };
-  }>>(body.accessToken, path);
+  const data: GitHubCommitListItemRaw[] = [];
+  try {
+    for (let page = 1; page <= MAX_COMMIT_PAGES; page++) {
+      const batch = await callGitHub<GitHubCommitListItemRaw[]>(
+        body.accessToken,
+        `${path}&page=${page}`,
+      );
+      data.push(...batch);
+      if (batch.length < 100) break;
+    }
+  } catch (err) {
+    if (err instanceof GitHubHttpError && err.status === 409) return jsonResponse([]);
+    throw err;
+  }
 
   // Fall back to committer date if author date is null (rare; happens for
   // commits authored by a deleted GitHub user).

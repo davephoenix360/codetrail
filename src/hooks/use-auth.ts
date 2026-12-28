@@ -14,7 +14,7 @@
  * error so the user can at least see the sign-in screen instead of a
  * perpetual spinner.
  */
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { User, onAuthStateChanged, signOut as fbSignOut } from 'firebase/auth';
 import { doc, getDoc, serverTimestamp, setDoc } from 'firebase/firestore';
 
@@ -193,7 +193,7 @@ export function useAuth() {
    * Persist "last seen" timestamp. Called on app start and on significant
    * user actions. Best-effort — failures are silent.
    */
-  const touchLastSeen = async (): Promise<void> => {
+  const touchLastSeen = useCallback(async (): Promise<void> => {
     if (!user) return;
     try {
       await setDoc(
@@ -204,7 +204,7 @@ export function useAuth() {
     } catch {
       // Best-effort.
     }
-  };
+  }, [user]);
 
   /**
    * Write a fresh streak snapshot back to the user profile. Called by
