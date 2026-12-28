@@ -2,10 +2,10 @@
  * Notifications settings screen.
  *
  * Lets the user opt in / out of the 4 hype-man notification types.
- * Per the BRIEF, friend activity is OFF by default ("low-noise by
- * default. No FOMO design"). The server-side scheduler (future
- * Cloudflare Worker cron) reads these prefs + the push token to
- * decide what to send and when.
+ * The notification Worker reads these prefs and the push token to decide
+ * what to send and when.
+ *
+ * `friendActivity` has no switch: nothing sends those notifications yet.
  *
  * Voice: hype-man throughout. The screen frames this as "How should
  * CodeTrail show up in your day?" — not "Configure notifications."
@@ -149,15 +149,6 @@ export default function NotificationsScreen() {
             description={`"Welcome back. Your projects missed you." Sent if you've been away for 7+ days.`}
             value={prefs.welcomeBack}
             onValueChange={(v) => updatePref('welcomeBack', v)}
-            disabled={prefs.lowNoiseMode}
-          />
-
-          <SectionHeader title="Friends" />
-          <PrefRow
-            label="Friend activity"
-            description='"Tino just shipped X." Off by default — opt in if you want the social layer.'
-            value={prefs.friendActivity}
-            onValueChange={(v) => updatePref('friendActivity', v)}
             disabled={prefs.lowNoiseMode}
           />
 
