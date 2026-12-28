@@ -10,15 +10,16 @@
  */
 import {
   collection,
-  deleteDoc,
   doc,
   getDocs,
   serverTimestamp,
   setDoc,
+  writeBatch,
 } from 'firebase/firestore';
 
 import { db } from './firebase';
 import type { GitHubRepo } from './github-api';
+import type { TrackingChanges } from './repo-selection';
 
 // ---------------------------------------------------------------------------
 // Type
@@ -118,10 +119,9 @@ export function isTracked(
 // Writes
 // ---------------------------------------------------------------------------
 
-/** Add (or update) a tracked repo. The GitHub repo ID is the doc ID. */
-export async function trackRepo(uid: string, repo: GitHubRepo): Promise<void> {
-  const path = `users/${uid}/trackedRepos/${repo.id}`;
-  const rawPayload = {
+/** What we store for a newly tracked repo. */
+function trackedRepoPayload(repo: GitHubRepo) {
+  return stripNulls({
     repoId: repo.id,
     repoFullName: repo.fullName,
     name: repo.name,
@@ -131,11 +131,15 @@ export async function trackRepo(uid: string, repo: GitHubRepo): Promise<void> {
     updatedAt: repo.updatedAt,
     trackedAt: serverTimestamp(),
     lastFetchedAt: Date.now(),
-  };
-  const cleaned = stripNulls(rawPayload);
+  });
+}
+
+/** Add (or update) a tracked repo. The GitHub repo ID is the doc ID. */
+export async function trackRepo(uid: string, repo: GitHubRepo): Promise<void> {
+  const cleaned = trackedRepoPayload(repo);
 
   if (__DEV__) {
-    console.log(`[firebase-repos] trackRepo → ${path}`);
+    console.log(`[firebase-repos] trackRepo → users/${uid}/trackedRepos/${repo.id}`);
   }
 
   try {
@@ -150,7 +154,14 @@ export async function trackRepo(uid: string, repo: GitHubRepo): Promise<void> {
   }
 }
 
-/** Remove a tracked repo by its GitHub repo ID. No-op if it wasn't tracked. */
-export async function untrackRepo(uid: string, repoId: number): Promise<void> {
-  await deleteDoc(trackedRepoDoc(uid, repoId));
+/** Save everything changed in the picker as one write: all of it or none. */
+export async function saveTrackingChanges(uid: string, changes: TrackingChanges): Promise<void> {
+  const batch = writeBatch(db);
+  for (const repo of changes.track) {
+    batch.set(trackedRepoDoc(uid, repo.id), trackedRepoPayload(repo), { merge: true });
+  }
+  for (const repoId of changes.untrack) {
+    batch.delete(trackedRepoDoc(uid, repoId));
+  }
+  await batch.commit();
 }

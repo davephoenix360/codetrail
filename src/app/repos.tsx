@@ -17,7 +17,6 @@ import {
   Alert,
   AppState,
   FlatList,
-  Modal,
   Pressable,
   RefreshControl,
   Share,
@@ -38,8 +37,9 @@ import { useFriends } from '@/hooks/use-friends';
 import { useFeed } from '@/hooks/use-feed';
 import { useStreak } from '@/hooks/use-streak';
 import { usePushNotifications } from '@/lib/notifications';
-import { listTrackedRepos, trackRepo, untrackRepo } from '@/lib/firebase-repos';
+import { listTrackedRepos, saveTrackingChanges, trackRepo } from '@/lib/firebase-repos';
 import type { TrackedRepo } from '@/lib/firebase-repos';
+import type { TrackingChanges } from '@/lib/repo-selection';
 import type { StreakSnapshot } from '@/lib/account-types';
 import { GitHubApiError, listMyRepos, type GitHubRepo } from '@/lib/github-api';
 import { formatShareMessage } from '@/lib/streak';
@@ -187,11 +187,8 @@ export default function ReposScreen() {
     }
   }, [streakState, userProfile]);
 
-  // Derived: set of full names of currently-tracked repos (for picker toggle state).
-  const trackedFullNames = useMemo(
-    () => new Set(tracked.map((r) => r.repoFullName)),
-    [tracked],
-  );
+  // Which repos show as ticked when the picker opens.
+  const trackedIds = useMemo(() => new Set(tracked.map((r) => r.repoId)), [tracked]);
 
   // ---- Firestore: load tracked repos ----
   const reloadTracked = useCallback(async () => {
@@ -239,75 +236,43 @@ export default function ReposScreen() {
     void loadAllRepos();
   }, [loadAllRepos]);
 
-  // ---- Track / untrack handlers (called from picker) ----
-  const handleTrack = useCallback(
-    async (repo: GitHubRepo) => {
-      if (!user) return;
-      try {
-        await trackRepo(user.uid, repo);
-        // Optimistic local update so the tracked list reflects the change
-        // immediately. The Firestore read on next reload will reconcile.
-        setTracked((prev) => {
-          if (prev.some((r) => r.repoFullName === repo.fullName)) return prev;
-          return [
-            ...prev,
-            {
-              repoId: repo.id,
-              repoFullName: repo.fullName,
-              name: repo.name,
-              description: repo.description,
-              language: repo.language,
-              stars: repo.stars,
-              updatedAt: repo.updatedAt,
-              trackedAt: Date.now(),
-              lastFetchedAt: Date.now(),
-            },
-          ];
-        });
-        // Refresh the streak so the new repo's commits are included
-        refreshStreak();
-      } catch (e) {
-        // Surface the actual error so we can see if it's a permission
-        // problem, network issue, or something else. v2.0 will use a toast.
-        const code =
-          e && typeof e === 'object' && 'code' in e
-            ? String((e as { code: unknown }).code)
-            : 'unknown';
-        const message = e instanceof Error ? e.message : String(e);
-        console.warn('[codetrail] trackRepo failed:', code, message);
-        Alert.alert(
-          'Could not track that one',
-          `code: ${code}\nmessage: ${message}\nrepo: ${repo.fullName}`,
-          [{ text: 'OK' }],
-        );
-      }
-    },
-    [user, refreshStreak],
-  );
+  // ---- Picker closed: save what changed, in one go ----
+  const handlePickerDone = useCallback(
+    async (changes: TrackingChanges) => {
+      setPickerOpen(false);
+      if (!user || (changes.track.length === 0 && changes.untrack.length === 0)) return;
 
-  const handleUntrack = useCallback(
-    async (repoId: number) => {
-      if (!user) return;
+      // Show the result right away; if the save fails we reload below.
+      const removed = new Set(changes.untrack);
+      setTracked((prev) => [
+        ...prev.filter((r) => !removed.has(r.repoId)),
+        ...changes.track.map((repo) => ({
+          repoId: repo.id,
+          repoFullName: repo.fullName,
+          name: repo.name,
+          description: repo.description,
+          language: repo.language,
+          stars: repo.stars,
+          updatedAt: repo.updatedAt,
+          trackedAt: Date.now(),
+          lastFetchedAt: Date.now(),
+        })),
+      ]);
+      refreshStreak();
+
       try {
-        await untrackRepo(user.uid, repoId);
-        setTracked((prev) => prev.filter((r) => r.repoId !== repoId));
-        // Refresh the streak so the untracked repo's commits drop off
-        refreshStreak();
+        await saveTrackingChanges(user.uid, changes);
       } catch (e) {
-        const code =
-          e && typeof e === 'object' && 'code' in e
-            ? String((e as { code: unknown }).code)
-            : 'unknown';
-        const message = e instanceof Error ? e.message : String(e);
-        console.warn('[codetrail] untrackRepo failed:', code, message);
+        console.warn('[codetrail] saving tracked repos failed:', e);
         Alert.alert(
-          'Could not untrack that one',
-          `code: ${code}\nmessage: ${message}\nrepoId: ${repoId}`,
-          [{ text: 'OK' }],
+          'Could not save your projects',
+          e instanceof Error ? e.message : 'Check your connection and try again.',
         );
+        await reloadTracked();
+        refreshStreak();
       }
     },
-    [user, refreshStreak],
+    [user, refreshStreak, reloadTracked],
   );
 
   // ---- Bulk track all: fetch all public repos + write to Firestore ----
@@ -591,23 +556,15 @@ export default function ReposScreen() {
           </>
         )}
 
-        <Modal
+        <RepoPicker
           visible={pickerOpen}
-          animationType="slide"
-          presentationStyle="pageSheet"
-          onRequestClose={() => setPickerOpen(false)}
-        >
-          <RepoPicker
-            repos={allRepos}
-            trackedFullNames={trackedFullNames}
-            loading={pickerState === 'loading'}
-            error={pickerError}
-            onTrack={handleTrack}
-            onUntrack={handleUntrack}
-            onRefresh={loadAllRepos}
-            onClose={() => setPickerOpen(false)}
-          />
-        </Modal>
+          repos={allRepos}
+          trackedIds={trackedIds}
+          loading={pickerState === 'loading'}
+          error={pickerError}
+          onRefresh={loadAllRepos}
+          onDone={handlePickerDone}
+        />
       </SafeAreaView>
     </ThemedView>
   );
