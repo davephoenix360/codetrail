@@ -1,0 +1,59 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+    # Pushes already cover branches in this repo; this adds forks.
+    types: [opened, synchronize, reopened]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    name: Lint, types and tests
+    # Skip the duplicate run for pull requests from this repo's own branches.
+    if: github.event_name == 'push' || github.event.pull_request.head.repo.fork
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: '**/package-lock.json'
+      - run: npm ci
+      - run: npm ci
+        working-directory: cloudflare-worker
+      - run: npm ci
+        working-directory: cloudflare-worker-notifications
+      - run: npm run lint -- --max-warnings 0
+      - run: npm run typecheck
+      - run: npx tsc --noEmit
+        working-directory: cloudflare-worker
+      - run: npx tsc --noEmit
+        working-directory: cloudflare-worker-notifications
+      - run: npm test
+
+  rules:
+    name: Firestore rules
+    if: github.event_name == 'push' || github.event.pull_request.head.repo.fork
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: npm
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: 21
+      - run: npm ci
+      - run: npm run test:rules

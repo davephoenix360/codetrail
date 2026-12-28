@@ -55,7 +55,7 @@ export function StreakSection({ state, noTrackedRepos, onShare }: Props) {
           Welcome to CodeTrail
         </ThemedText>
         <ThemedText type="small" style={styles.welcomeSub}>
-          Pick the repos you want us to watch. We'll show you the streak, the week, and what your friends are shipping.
+          Pick the repos you want us to watch. We&apos;ll show you the streak, the week, and what your friends are shipping.
         </ThemedText>
       </View>
     );
@@ -85,7 +85,7 @@ export function StreakSection({ state, noTrackedRepos, onShare }: Props) {
           <View style={styles.errorDot} />
           <View style={{ flex: 1 }}>
             <ThemedText type="smallBold" style={styles.errorTitle}>
-              Couldn't load your streak
+              Couldn&apos;t load your streak
             </ThemedText>
             <ThemedText type="small" style={styles.errorMsg}>
               {state.message}

@@ -36,7 +36,7 @@ export interface StreakSnapshot {
   /** True if weekly has activity but streak is 0 (the "did you forget to push?" hint). */
   forgotToPushHint: boolean;
   /** 7-bar weekly chart, oldest first. `date` is YYYY-MM-DD (device-local). */
-  weekly: Array<{ date: string; count: number }>;
+  weekly: { date: string; count: number }[];
 }
 
 /**

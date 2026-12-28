@@ -6,7 +6,7 @@
  * aliases (`'default'`, `'title'`, `'subtitle'`, `'link'`, `'code'`)
  * that the older codebase still passes.
  */
-import { Platform, StyleSheet, Text, type TextProps, useColorScheme } from 'react-native';
+import { Platform, Text, type TextProps, useColorScheme } from 'react-native';
 
 import { Colors, Fonts, Type } from '@/constants/theme';
 

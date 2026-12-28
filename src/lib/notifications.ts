@@ -46,7 +46,7 @@ let _Notifications: NotificationsModule | null = null;
 try {
   // eslint-disable-next-line @typescript-eslint/no-require-imports
   _Notifications = require('expo-notifications') as NotificationsModule;
-} catch (e) {
+} catch {
   if (__DEV__) {
     console.warn(
       '[notifications] expo-notifications not loaded (Expo Go SDK 53+ removed it). ' +

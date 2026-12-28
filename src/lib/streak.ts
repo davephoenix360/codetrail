@@ -21,7 +21,7 @@
  * their world. UTC would push it to "tomorrow" for them, which feels
  * wrong and would break the streak at midnight UTC.
  */
-import { getRepoCommits, GitHubApiError } from './github-api';
+import { getRepoCommits } from './github-api';
 import type { TrackedRepo } from './firebase-repos';
 
 export interface DailyCommitCount {
@@ -56,12 +56,6 @@ export interface StreakResult {
 }
 
 /**
- * Return the local-date key (YYYY-MM-DD) for a given timestamp.
- * Uses the device's timezone.
- */
-const DAY_LETTERS = ['S', 'M', 'T', 'W', 'T', 'F', 'S']; // Sunday=0, per JS Date.getDay()
-
-/**
  * Number of days the streak survives without a new ship. With grace=2:
  *   - Last ship today    → streak alive (0 grace used)
  *   - Last ship 1 day ago → streak alive (1 grace used)
@@ -76,6 +70,7 @@ const DAY_LETTERS = ['S', 'M', 'T', 'W', 'T', 'F', 'S']; // Sunday=0, per JS Dat
  */
 export const STREAK_GRACE_DAYS = 2;
 
+/** Return the local-date key (YYYY-MM-DD) for a timestamp in the given timezone. */
 function localDateKey(isoString: string, timeZone: string): string {
   // Intl.DateTimeFormat is the most reliable way to extract YYYY-MM-DD
   // in a specific timezone. `en-CA` gives us ISO order.
@@ -443,7 +438,6 @@ export function formatShareMessage(
   // @ before the handle reads cluttered. The function takes a bare login
   // (e.g. "davephoenix360") and strips a leading @ if the caller passed one.
   const handle = login.startsWith('@') ? login.slice(1) : login;
-  const totalThisWeek = result.weekly.reduce((sum, d) => sum + d.count, 0);
 
   let line: string;
   if (result.streak >= 7) {

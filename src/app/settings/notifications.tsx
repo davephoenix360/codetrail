@@ -30,7 +30,6 @@ import { Colors, Radius, Spacing } from '@/constants/theme';
 import { useAuth } from '@/hooks/use-auth';
 import { getDeviceTimezone, registerForPushNotificationsAsync, persistPushRegistration } from '@/lib/notifications';
 import {
-  defaultNotificationPrefs,
   getNotificationPrefs,
   updateNotificationPrefs,
   type NotificationPrefs,
@@ -39,7 +38,7 @@ import {
 type LoadState = 'loading' | 'ready' | 'saving' | 'error';
 
 export default function NotificationsScreen() {
-  const { user, userProfile, reloadProfile } = useAuth();
+  const { user, reloadProfile } = useAuth();
   const [state, setState] = useState<LoadState>('loading');
   const [prefs, setPrefs] = useState<NotificationPrefs | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -60,6 +59,7 @@ export default function NotificationsScreen() {
         // granted. In Expo Go (SDK 53+) the module isn't loadable, so
         // we skip the permission check and report 'unknown' status.
         try {
+          // eslint-disable-next-line @typescript-eslint/no-require-imports
           const Notifications = require('expo-notifications');
           const { granted } = (await Notifications.getPermissionsAsync()) as unknown as {
             granted: boolean;

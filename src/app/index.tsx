@@ -16,7 +16,7 @@ import { useAuth } from '@/hooks/use-auth';
 import { SignInWithGitHub } from '@/components/sign-in-with-github';
 import { ThemedText } from '@/components/themed-text';
 import { ThemedView } from '@/components/themed-view';
-import { Colors, Radius, Spacing } from '@/constants/theme';
+import { Colors, Spacing } from '@/constants/theme';
 
 export default function HomeScreen() {
   const { user, loading, isSignedIn } = useAuth();

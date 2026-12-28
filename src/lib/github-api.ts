@@ -214,14 +214,14 @@ export interface FeedResponse {
  */
 export async function getFriendFeed(
   accessToken: string,
-  friends: Array<{
+  friends: {
     githubId: number;
     login: string;
     avatarUrl?: string;
     htmlUrl?: string;
     isOnCodeTrail?: boolean;
     friendUid?: string | null;
-  }>,
+  }[],
   options: { days?: number; maxFriends?: number } = {},
 ): Promise<FeedResponse> {
   return postToWorker<FeedResponse>('/friends/feed', {

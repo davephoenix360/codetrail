@@ -46,7 +46,7 @@ export function FeedSection({ state, onRefresh, onRetry }: Props) {
     return (
       <View style={styles.card}>
         <ThemedText type="small" style={styles.muted}>
-          Catching up on everyone's ships…
+          Catching up on everyone&apos;s ships…
         </ThemedText>
       </View>
     );
@@ -56,10 +56,10 @@ export function FeedSection({ state, onRefresh, onRetry }: Props) {
     return (
       <View style={styles.card}>
         <ThemedText type="h3" style={styles.heading}>
-          Your friends' ships
+          Your friends&apos; ships
         </ThemedText>
         <ThemedText type="small" style={styles.muted}>
-          Follow a friend to see what they're shipping.
+          Follow a friend to see what they&apos;re shipping.
         </ThemedText>
         <Pressable
           onPress={() => router.push('/friends')}
@@ -77,7 +77,7 @@ export function FeedSection({ state, onRefresh, onRetry }: Props) {
     return (
       <View style={styles.card}>
         <ThemedText type="h3" style={styles.heading}>
-          Your friends' ships
+          Your friends&apos; ships
         </ThemedText>
         <View style={styles.notOnAppBlock}>
           <ThemedText style={styles.bigEmoji} accessibilityElementsHidden>
@@ -103,7 +103,7 @@ export function FeedSection({ state, onRefresh, onRetry }: Props) {
     return (
       <View style={styles.card}>
         <ThemedText type="h3" style={styles.heading}>
-          Your friends' ships
+          Your friends&apos; ships
         </ThemedText>
         <View style={styles.notOnAppBlock}>
           <ThemedText style={styles.bigEmoji} accessibilityElementsHidden>
@@ -124,7 +124,7 @@ export function FeedSection({ state, onRefresh, onRetry }: Props) {
           <View style={styles.errorDot} />
           <View style={{ flex: 1 }}>
             <ThemedText type="smallBold" style={styles.errorTitle}>
-              Couldn't load your friends' ships
+              Couldn&apos;t load your friends&apos; ships
             </ThemedText>
             <ThemedText type="small" style={styles.errorMsg}>
               {state.message}
@@ -148,7 +148,7 @@ export function FeedSection({ state, onRefresh, onRetry }: Props) {
     <View style={styles.card}>
       <View style={styles.headerRow}>
         <ThemedText type="h3" style={styles.heading}>
-          Your friends' ships
+          Your friends&apos; ships
         </ThemedText>
         <Pressable
           onPress={onRefresh}

@@ -27,7 +27,6 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { Stack, router } from 'expo-router';
 
 import { ThemedText } from '@/components/themed-text';
-import { ThemedView } from '@/components/themed-view';
 import { useAuth } from '@/hooks/use-auth';
 import { useFriends, FRIEND_CAP } from '@/hooks/use-friends';
 import type { Friend } from '@/lib/firebase-friends';
@@ -116,7 +115,7 @@ export default function FriendsScreen() {
       ) : state === 'error' ? (
         <View style={[styles.center, styles.errorCard]}>
           <ThemedText type="smallBold" style={styles.errorTitle}>
-            Couldn't load your friends
+            Couldn&apos;t load your friends
           </ThemedText>
           <ThemedText type="small" style={[styles.muted, styles.spacedTop]}>
             {error}
@@ -134,7 +133,7 @@ export default function FriendsScreen() {
             No friends yet
           </ThemedText>
           <ThemedText type="small" style={[styles.muted, styles.spacedTop, styles.emptyBody]}>
-            Follow a friend to see what they're shipping. Their streak, their week, the works.
+            Follow a friend to see what they&apos;re shipping. Their streak, their week, the works.
           </ThemedText>
           <Pressable
             onPress={() => router.push('/friends/add')}

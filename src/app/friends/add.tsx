@@ -14,7 +14,6 @@
 import { useCallback, useState } from 'react';
 import {
   ActivityIndicator,
-  Alert,
   KeyboardAvoidingView,
   Platform,
   Pressable,
@@ -108,7 +107,7 @@ export default function AddFriendScreen() {
             accessibilityLabel="GitHub username"
           />
           <ThemedText type="small" style={styles.hint}>
-            We'll show their recent ships on your /repos feed. They don't need to be on CodeTrail yet.
+            We&apos;ll show their recent ships on your /repos feed. They don&apos;t need to be on CodeTrail yet.
           </ThemedText>
 
           {error ? (
