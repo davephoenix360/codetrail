@@ -148,6 +148,12 @@ async function sendToWorker<T>(
 // Public API
 // ---------------------------------------------------------------------------
 
+/** Swap the one-time code from GitHub's sign-in page for an access token. */
+export async function exchangeCode(code: string, redirectUri: string): Promise<string> {
+  const { accessToken } = await postToWorker<{ accessToken: string }>('/', { code, redirectUri });
+  return accessToken;
+}
+
 /**
  * Trimmed shape for a public GitHub user (e.g. someone you're adding as
  * a friend). Returned by the worker's `/user/lookup` endpoint.

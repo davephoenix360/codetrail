@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 
 import type { TrackedRepo } from './firebase-repos';
-import { loadStreak, shouldPersistStreak, type StreakResult } from './streak';
+import { loadStreak, shouldPersistStreak, type StreakResult, isStreakCacheFresh, weekdayLetter } from './streak';
 
 const NOW = new Date('2026-06-15T18:00:00Z');
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -161,4 +161,23 @@ describe('shouldPersistStreak', () => {
   test('a complete load is saved even when the streak drops', () => {
     expect(shouldPersistStreak(result(0, []), 10)).toBe(true);
   });
+});
+
+describe('isStreakCacheFresh', () => {
+  const now = new Date('2026-06-15T00:20:00Z');
+  const snapshot = (date: string) => ({ weekly: [{ date, count: 1 }] });
+  const minutesAgo = (n: number) => now.getTime() - n * 60_000;
+
+  test('reuses a recent result from today', () => {
+    expect(isStreakCacheFresh(snapshot('2026-06-15'), minutesAgo(10), now, 'UTC')).toBe(true);
+    expect(isStreakCacheFresh(snapshot('2026-06-15'), minutesAgo(61), now, 'UTC')).toBe(false);
+  });
+
+  test("doesn't show yesterday's numbers as today's after midnight", () => {
+    expect(isStreakCacheFresh(snapshot('2026-06-14'), minutesAgo(30), now, 'UTC')).toBe(false);
+  });
+});
+
+test('weekday letters come from the date itself, whatever the timezone', () => {
+  expect(['2026-06-14', '2026-06-15', '2026-06-20'].map(weekdayLetter)).toEqual(['S', 'M', 'S']);
 });

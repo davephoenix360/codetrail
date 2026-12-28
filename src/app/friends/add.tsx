@@ -107,7 +107,7 @@ export default function AddFriendScreen() {
             accessibilityLabel="GitHub username"
           />
           <ThemedText type="small" style={styles.hint}>
-            We&apos;ll show their recent ships on your /repos feed. They don&apos;t need to be on CodeTrail yet.
+            Their ships show up in your feed once they&apos;re on CodeTrail. You can add them before they join.
           </ThemedText>
 
           {error ? (

@@ -23,17 +23,13 @@ interface Props {
 
 export function FeedEntry({ entry }: Props) {
   const ago = timeAgo(entry.date);
-  const line = formatFeedLine(entry);
 
   const openProfile = () => {
     const url = entry.friend.htmlUrl ?? `https://github.com/${entry.friend.login}`;
     void Linking.openURL(url);
   };
 
-  // The friend's "big day" badge is shown when the worker reports
-  // `commitCount >= 5` (signaled in the feed entry). The exact
-  // threshold lives in the worker; we just render whatever it sends.
-  const isBigDay = entry.repo.commitCount >= 5;
+  const isBigDay = entry.repo.totalCommits >= 5;
 
   return (
     <View style={styles.row}>
@@ -45,13 +41,9 @@ export function FeedEntry({ entry }: Props) {
           <ThemedText type="smallBold" style={styles.login}>
             @{entry.friend.login}
           </ThemedText>
-          <ThemedText type="small" style={styles.verb}>
-            {' '}
-            shipped
-          </ThemedText>
           <ThemedText type="small" style={styles.target}>
             {' '}
-            {line.replace(`@${entry.friend.login} shipped `, '').replace(`@${entry.friend.login} had a big day`, 'had a big day')}
+            {formatFeedLine(entry)}
           </ThemedText>
         </ThemedText>
         <ThemedText type="tiny" style={styles.meta}>
@@ -90,7 +82,6 @@ const styles = StyleSheet.create({
     lineHeight: 20,
   },
   login: { color: Colors.dark.accent },
-  verb: { color: Colors.dark.muted },
   target: { color: Colors.dark.text },
   meta: {
     color: Colors.dark.muted,

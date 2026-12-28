@@ -10,7 +10,7 @@
  * Voice: hype-man throughout. The screen frames this as "How should
  * CodeTrail show up in your day?" — not "Configure notifications."
  */
-import { useCallback, useEffect, useState } from 'react';
+import { useEffect, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
@@ -28,98 +28,45 @@ import { ThemedText } from '@/components/themed-text';
 import { ThemedView } from '@/components/themed-view';
 import { Colors, Radius, Spacing } from '@/constants/theme';
 import { useAuth } from '@/hooks/use-auth';
-import { getDeviceTimezone, registerForPushNotificationsAsync, persistPushRegistration } from '@/lib/notifications';
+import { enablePush, getDeviceTimezone, getPushPermission } from '@/lib/notifications';
 import {
-  getNotificationPrefs,
+  resolveNotificationPrefs,
   updateNotificationPrefs,
   type NotificationPrefs,
 } from '@/lib/notification-prefs';
 
-type LoadState = 'loading' | 'ready' | 'saving' | 'error';
-
 export default function NotificationsScreen() {
-  const { user } = useAuth();
-  const [state, setState] = useState<LoadState>('loading');
-  const [prefs, setPrefs] = useState<NotificationPrefs | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const { user, userProfile } = useAuth();
   const [pushStatus, setPushStatus] = useState<'unknown' | 'granted' | 'denied'>('unknown');
 
-  // Load prefs on mount.
   useEffect(() => {
-    if (!user) return;
-    let cancelled = false;
-    void (async () => {
-      try {
-        const timezone = getDeviceTimezone();
-        const loaded = await getNotificationPrefs(user.uid, timezone);
-        if (cancelled) return;
-        setPrefs(loaded);
-        setState('ready');
-        // Best-effort: surface whether the push permission was already
-        // granted. In Expo Go (SDK 53+) the module isn't loadable, so
-        // we skip the permission check and report 'unknown' status.
-        try {
-          // eslint-disable-next-line @typescript-eslint/no-require-imports
-          const Notifications = require('expo-notifications');
-          const { granted } = (await Notifications.getPermissionsAsync()) as unknown as {
-            granted: boolean;
-          };
-          if (!cancelled) setPushStatus(granted ? 'granted' : 'denied');
-        } catch {
-          if (!cancelled) setPushStatus('unknown');
-        }
-      } catch (e) {
-        if (cancelled) return;
-        setError(e instanceof Error ? e.message : 'Could not load notification settings.');
-        setState('error');
-      }
-    })();
-    return () => {
-      cancelled = true;
-    };
-  }, [user]);
+    void getPushPermission().then(setPushStatus);
+  }, []);
 
-  // Persist a single field change. Optimistic update + revert on error.
-  const updatePref = useCallback(
-    async <K extends keyof NotificationPrefs>(key: K, value: NotificationPrefs[K]) => {
-      if (!user || !prefs) return;
-      const previous = prefs;
-      setPrefs({ ...prefs, [key]: value });
-      setState('saving');
-      try {
-        await updateNotificationPrefs(user.uid, { [key]: value });
-        setState('ready');
-      } catch (e) {
-        // Revert on failure.
-        setPrefs(previous);
-        setState('ready');
-        const message = e instanceof Error ? e.message : 'Could not save your preferences.';
-        Alert.alert('Save failed', message);
-      }
-    },
-    [user, prefs],
-  );
-
-  // Trigger the system permission prompt. Re-registers the push token
-  // once the user grants.
-  const requestPushPermission = useCallback(async () => {
+  // The profile is live: a change shows up here as soon as it's made, and is
+  // undone if saving it fails.
+  const updatePref = async <K extends keyof NotificationPrefs>(
+    key: K,
+    value: NotificationPrefs[K],
+  ) => {
     if (!user) return;
     try {
-      const token = await registerForPushNotificationsAsync();
-      if (token) {
-        const timezone = getDeviceTimezone();
-        await persistPushRegistration(user.uid, token, timezone);
-        setPushStatus('granted');
-      } else {
-        setPushStatus('denied');
-      }
+      await updateNotificationPrefs(user.uid, { [key]: value });
     } catch (e) {
-      const message = e instanceof Error ? e.message : 'Could not enable notifications.';
-      Alert.alert('Notifications', message);
+      Alert.alert('Save failed', e instanceof Error ? e.message : 'Could not save that.');
     }
-  }, [user]);
+  };
 
-  if (state === 'loading' || !prefs) {
+  const requestPushPermission = async () => {
+    if (!user) return;
+    try {
+      setPushStatus((await enablePush(user.uid)) ? 'granted' : 'denied');
+    } catch (e) {
+      Alert.alert('Notifications', e instanceof Error ? e.message : 'Could not turn them on.');
+    }
+  };
+
+  if (!userProfile) {
     return (
       <ThemedView style={styles.full}>
         <SafeAreaView style={styles.safe}>
@@ -132,23 +79,7 @@ export default function NotificationsScreen() {
     );
   }
 
-  if (state === 'error') {
-    return (
-      <ThemedView style={styles.full}>
-        <SafeAreaView style={styles.safe}>
-          <Header />
-          <View style={[styles.center, styles.errorCard]}>
-            <ThemedText type="smallBold" style={styles.errorTitle}>
-              Could not load notification settings
-            </ThemedText>
-            <ThemedText type="small" style={styles.errorBody}>
-              {error}
-            </ThemedText>
-          </View>
-        </SafeAreaView>
-      </ThemedView>
-    );
-  }
+  const prefs = resolveNotificationPrefs(userProfile.notificationPrefs, getDeviceTimezone());
 
   return (
     <ThemedView style={styles.full}>
@@ -365,11 +296,4 @@ const styles = StyleSheet.create({
     textAlign: 'center',
     marginTop: Spacing.five,
   },
-  errorCard: {
-    backgroundColor: Colors.dark.dangerSoft,
-    borderRadius: Radius.card,
-    padding: Spacing.four,
-  },
-  errorTitle: { color: Colors.dark.text, marginBottom: Spacing.two },
-  errorBody: { color: Colors.dark.muted },
 });

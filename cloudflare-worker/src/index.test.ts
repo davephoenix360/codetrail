@@ -64,3 +64,64 @@ test('/user/repos includes when each repo was last pushed to', async () => {
   );
   expect(await response.json()).toMatchObject([{ id: 1, pushedAt: '2026-01-02T00:00:00Z' }]);
 });
+
+const post = (path: string, body: object) =>
+  worker.fetch(
+    new Request(`https://worker.test${path}`, {
+      method: 'POST',
+      body: JSON.stringify({ accessToken: 't', ...body }),
+    }),
+    env,
+  );
+
+test('/user/lookup answers 404 for an unknown GitHub user', async () => {
+  vi.stubGlobal('fetch', async () => Response.json({}, { status: 404 }));
+  expect((await post('/user/lookup', { login: 'nobody' })).status).toBe(404);
+});
+
+test('/repos/commits treats a deleted or private repo (404) as no commits', async () => {
+  vi.stubGlobal('fetch', async () => Response.json({}, { status: 404 }));
+  const response = await requestCommits();
+  expect(response.status).toBe(200);
+  expect(await response.json()).toEqual([]);
+});
+
+test('/friends/feed puts each commit on the day it was made', async () => {
+  const day = (ago: number) => new Date(Date.now() - ago * 86_400_000).toISOString();
+  const commit = (sha: string, date: string) => ({ sha, commit: { message: sha, author: { date } } });
+  vi.stubGlobal('fetch', async (url: string) => {
+    if (url.includes('/users/ada/repos')) {
+      return Response.json(
+        ['ada/app', 'ada/lib'].map((full_name) => ({ full_name, pushed_at: day(0), private: false })),
+      );
+    }
+    return Response.json(
+      url.includes('/ada/app/')
+        ? [commit('a3', day(0)), commit('a2', day(2)), commit('a1', day(2))]
+        : [commit('l1', day(2))],
+    );
+  });
+
+  const response = await post('/friends/feed', { friends: [{ githubId: 1, login: 'ada' }] });
+  const { entries } = (await response.json()) as { entries: { date: string; repo: object }[] };
+  expect(entries).toHaveLength(2);
+  expect(entries[0]).toMatchObject({
+    date: day(0).slice(0, 10),
+    repo: { fullName: 'ada/app', commitCount: 1, totalCommits: 1, latestSha: 'a3' },
+  });
+  expect(entries[1]).toMatchObject({
+    date: day(2).slice(0, 10),
+    repo: { fullName: 'ada/app', commitCount: 2, totalCommits: 3, latestSha: 'a2' },
+  });
+});
+
+test('/callback tells the app when the user declines on GitHub', async () => {
+  const response = await worker.fetch(
+    new Request('https://worker.test/callback?error=access_denied&error_description=No&state=s'),
+    env,
+  );
+  expect(response.status).toBe(302);
+  expect(response.headers.get('Location')).toBe(
+    'codetrail://auth/callback?error=access_denied&error_description=No&state=s',
+  );
+});

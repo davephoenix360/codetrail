@@ -1,8 +1,13 @@
-/** Live access to the signed-in user's profile document. */
-import { doc, onSnapshot } from 'firebase/firestore';
+/** All reads and writes of the signed-in user's own profile document. */
+import { doc, onSnapshot, serverTimestamp, setDoc } from 'firebase/firestore';
 
-import type { UserProfile } from './account-types';
+import type { StreakSnapshot, UserProfile } from './account-types';
 import { db } from './firebase';
+
+/** Merge `fields` into the profile, leaving everything else as it was. */
+function updateProfile(uid: string, fields: Record<string, unknown>): Promise<void> {
+  return setDoc(doc(db, 'users', uid), fields, { merge: true });
+}
 
 /**
  * Calls `onProfile` with the profile now and after every change.
@@ -26,4 +31,33 @@ export function watchProfile(
     },
     onError,
   );
+}
+
+/** Record that the user has the app open. */
+export function touchLastSeen(uid: string): Promise<void> {
+  return updateProfile(uid, { lastSeenAt: serverTimestamp() });
+}
+
+/** Cache a streak result, for the next launch and the notification Worker. */
+export function saveStreak(uid: string, snapshot: StreakSnapshot): Promise<void> {
+  return updateProfile(uid, {
+    streak: snapshot.streak,
+    lastShippedAt: snapshot.lastShippedAt ? new Date(snapshot.lastShippedAt).getTime() : null,
+    streakData: snapshot,
+    streakUpdatedAt: Date.now(),
+  });
+}
+
+/** Save where, and in which timezone, the notification Worker reaches the user. */
+export function savePushRegistration(uid: string, token: string, timezone: string): Promise<void> {
+  return updateProfile(uid, {
+    expoPushToken: token,
+    timezone,
+    pushRegisteredAt: serverTimestamp(),
+  });
+}
+
+/** Stop pushes to this device, e.g. before someone else signs in on it. */
+export function clearPushToken(uid: string): Promise<void> {
+  return updateProfile(uid, { expoPushToken: null });
 }

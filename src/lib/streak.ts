@@ -21,6 +21,7 @@
  * their world. UTC would push it to "tomorrow" for them, which feels
  * wrong and would break the streak at midnight UTC.
  */
+import type { StreakSnapshot } from './account-types';
 import { getRepoCommits, listMyRepos } from './github-api';
 import type { TrackedRepo } from './firebase-repos';
 
@@ -86,13 +87,13 @@ function localDateKey(isoString: string, timeZone: string): string {
 /**
  * Return today's local-date key (YYYY-MM-DD) in the given timezone.
  */
-function todayKey(timeZone: string): string {
+function todayKey(timeZone: string, now: Date = new Date()): string {
   return new Intl.DateTimeFormat('en-CA', {
     year: 'numeric',
     month: '2-digit',
     day: '2-digit',
     timeZone,
-  }).format(new Date());
+  }).format(now);
 }
 
 /**
@@ -414,6 +415,31 @@ export function shouldPersistStreak(result: StreakResult, savedStreak: number): 
   return result.reposFailed.length === 0 || result.streak >= savedStreak;
 }
 
+const CACHE_TTL_MS = 60 * 60 * 1000;
+
+/**
+ * Whether a saved streak can be shown without asking GitHub again. It must
+ * also be from today: after midnight, "today" in it means yesterday.
+ */
+export function isStreakCacheFresh(
+  snapshot: Pick<StreakSnapshot, 'weekly'>,
+  updatedAt: number | null | undefined,
+  now: Date = new Date(),
+  timeZone: string = Intl.DateTimeFormat().resolvedOptions().timeZone,
+): boolean {
+  return (
+    !!updatedAt &&
+    now.getTime() - updatedAt < CACHE_TTL_MS &&
+    snapshot.weekly.at(-1)?.date === todayKey(timeZone, now)
+  );
+}
+
+/** First letter of the weekday a YYYY-MM-DD date falls on. */
+export function weekdayLetter(dateKey: string): string {
+  // Date-only strings parse as UTC, so read the day back in UTC too.
+  return 'SMTWTFS'[new Date(dateKey).getUTCDay()]!;
+}
+
 /**
  * Format the primary streak line. Returns the main heading copy.
  * Examples:
@@ -462,22 +488,6 @@ export function formatStreakSubline(
   if (streak >= 1 && shippedToday) return "You shipped today. Keep the run alive.";
   if (streak >= 1 && !shippedToday) return "Ship something today to keep the streak alive.";
   return "Even a README counts.";
-}
-
-/**
- * Format the weekly commits line.
- */
-export function formatWeeklyLine(totalThisWeek: number): string {
-  if (totalThisWeek === 0) {
-    return "No commits this week — yet.";
-  }
-  if (totalThisWeek === 1) {
-    return "1 commit this week. That's a start.";
-  }
-  if (totalThisWeek < 5) {
-    return `${totalThisWeek} commits this week. Momentum.`;
-  }
-  return `${totalThisWeek} commits this week. You're on fire.`;
 }
 
 /**

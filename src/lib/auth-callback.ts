@@ -38,7 +38,7 @@ import { doc, getDoc, serverTimestamp, setDoc } from 'firebase/firestore';
 
 import { publishToIndex } from './codetrail-index';
 import { auth, db } from './firebase';
-import { getCurrentUser, GitHubApiError, type GitHubUser } from './github-api';
+import { exchangeCode, getCurrentUser, GitHubApiError, type GitHubUser } from './github-api';
 
 const GITHUB_OAUTH_CLIENT_ID = process.env.EXPO_PUBLIC_GITHUB_OAUTH_CLIENT_ID ?? '';
 const EXCHANGE_URL = process.env.EXPO_PUBLIC_CODETRAIL_EXCHANGE_URL ?? '';
@@ -77,17 +77,17 @@ export const REDIRECT_URI = WORKER_CALLBACK_URL;
 
 const STATE_STORAGE_KEY = '@codetrail/oauth-state';
 
-// Dedup: a single OAuth round-trip produces one code. If both the
-// WebBrowser result path AND the Linking event path (or the route path)
-// fire for the same URL, only the first one should process. Subsequent
-// callers return immediately.
+// The same callback can arrive through WebBrowser, a Linking event and the
+// /auth/callback route. Only the first may process it: codes and the CSRF
+// state are single-use. Keyed by code, since each path may write the URL
+// slightly differently.
 const recentlyProcessed = new Set<string>();
 const DEDUP_TTL_MS = 60_000;
 
-function markProcessed(url: string): boolean {
-  if (recentlyProcessed.has(url)) return false;
-  recentlyProcessed.add(url);
-  setTimeout(() => recentlyProcessed.delete(url), DEDUP_TTL_MS);
+function markProcessed(key: string): boolean {
+  if (recentlyProcessed.has(key)) return false;
+  recentlyProcessed.add(key);
+  setTimeout(() => recentlyProcessed.delete(key), DEDUP_TTL_MS);
   return true;
 }
 
@@ -151,12 +151,6 @@ export async function processAuthCallback(
   setLoading?.(true);
 
   try {
-    if (!markProcessed(rawUrl)) {
-      // Another path already handled this URL. Return a benign result so
-      // the caller can navigate normally.
-      return { kind: 'returning', githubLogin: 'unknown', githubId: 0 };
-    }
-
     // 1. Parse the callback URL
     let callbackUrl: URL;
     try {
@@ -167,6 +161,11 @@ export async function processAuthCallback(
     }
 
     const code = callbackUrl.searchParams.get('code');
+    if (!markProcessed(code ?? rawUrl)) {
+      // Another path already handled this URL. Return a benign result so
+      // the caller can navigate normally.
+      return { kind: 'returning', githubLogin: 'unknown', githubId: 0 };
+    }
     const returnedState = callbackUrl.searchParams.get('state');
     const error = callbackUrl.searchParams.get('error');
     const errorDescription = callbackUrl.searchParams.get('error_description');
@@ -196,24 +195,13 @@ export async function processAuthCallback(
     // 3. Exchange code → access token
     let accessToken: string;
     try {
-      const response = await fetch(EXCHANGE_URL, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ code, redirectUri: REDIRECT_URI }),
-      });
-      if (!response.ok) {
-        const errBody = await response.text().catch(() => '<no body>');
-        console.warn(`[codetrail] exchange worker returned ${response.status}:`, errBody);
-        return {
-          kind: 'error',
-          message: `Could not reach the auth server (HTTP ${response.status}).`,
-        };
-      }
-      const data = (await response.json()) as { accessToken: string };
-      accessToken = data.accessToken;
+      accessToken = await exchangeCode(code, REDIRECT_URI);
     } catch (e) {
-      console.warn('[codetrail] exchange worker call failed:', e);
-      return { kind: 'error', message: 'Network error. Check your connection and try again.' };
+      console.warn('[codetrail] code exchange failed:', e);
+      return {
+        kind: 'error',
+        message: e instanceof GitHubApiError ? e.message : 'Could not reach the sign-in server.',
+      };
     }
 
     // 4. Get the GitHub profile
@@ -240,14 +228,15 @@ export async function processAuthCallback(
       return { kind: 'error', message: 'Sign-in succeeded but no user is set.' };
     }
 
-    // 6. Check if a user profile already exists
-    const profileSnap = await getDoc(doc(db, 'users', uid));
-    const isNewUser = !profileSnap.exists();
-
-    // 7. Write the user profile. ALWAYS refresh the access token + login +
-    //    avatarUrl. The fresh token has been proven valid (we just used it
-    //    for signInWithCredential). Bump lastSeenAt in both branches.
+    // 6. Check for an existing profile, then write it. ALWAYS refresh the
+    //    access token + login + avatarUrl: the fresh token has just been
+    //    proven valid by signInWithCredential.
+    let isNewUser: boolean;
     try {
+      // Push registration can create the document first, so existing isn't
+      // enough: only a profile with a GitHub ID has been through sign-in.
+      const existing = (await getDoc(doc(db, 'users', uid))).data();
+      isNewUser = !existing?.githubId;
       await setDoc(
         doc(db, 'users', uid),
         {
@@ -273,14 +262,14 @@ export async function processAuthCallback(
         { merge: true },
       );
     } catch (e) {
-      console.warn('[codetrail] failed to write user profile:', e);
+      console.warn('[codetrail] failed to save user profile:', e);
       return {
         kind: 'error',
         message: 'Signed in but could not save your profile. Please try again.',
       };
     }
 
-    // 8. Publish to the lookup index so friends can find this user.
+    // 7. Publish to the lookup index so friends can find this user.
     try {
       await publishToIndex({
         uid,

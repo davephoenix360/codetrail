@@ -290,3 +290,11 @@ test('sends once per day', async () => {
   expect(await runCron()).toEqual(['dailyCheckIn']);
   expect(await runCron()).toEqual([]);
 });
+
+test('/test asks for a uid instead of guessing one', async () => {
+  const response = await worker.fetch(
+    new Request('https://worker.test/test', { headers: { Authorization: 'Bearer pw' } }),
+    { ...env, TEST_AUTH_TOKEN: 'pw' } as Env,
+  );
+  expect(response.status).toBe(400);
+});

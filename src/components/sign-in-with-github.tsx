@@ -40,10 +40,10 @@
  *                                           (NEVER embed in the app)
  *
  * Required GitHub OAuth app config:
- *   Authorization callback URL = codetrail://auth/callback
+ *   Authorization callback URL = <EXPO_PUBLIC_CODETRAIL_EXCHANGE_URL>/callback
  */
 import { useEffect, useRef, useState } from 'react';
-import { Pressable, Text, ActivityIndicator, StyleSheet } from 'react-native';
+import { ActivityIndicator, Alert, Pressable, StyleSheet, Text } from 'react-native';
 import * as WebBrowser from 'expo-web-browser';
 import * as Linking from 'expo-linking';
 
@@ -134,7 +134,10 @@ export function SignInWithGitHub() {
     authHandlerRef.current = {
       processUrl: async (url: string) => {
         if (__DEV__) console.log('[codetrail] Linking event fired, processing URL:', url);
-        await processAuthCallback(url, { setLoading });
+        const outcome = await processAuthCallback(url, { setLoading });
+        if (outcome.kind === 'error') {
+          Alert.alert('Sign-in could not complete', outcome.message);
+        }
       },
     };
     if (__DEV__) console.log('[codetrail] starting WebBrowser.openAuthSessionAsync');

@@ -5,8 +5,10 @@ import {
   initializeTestEnvironment,
   type RulesTestEnvironment,
 } from '@firebase/rules-unit-testing';
+import { disableNetwork, type Firestore } from 'firebase/firestore';
 import { afterAll, beforeAll, expect, test, vi } from 'vitest';
 
+import { listFriends } from './firebase-friends';
 import { listTrackedRepos, saveTrackingChanges } from './firebase-repos';
 import type { GitHubRepo } from './github-api';
 
@@ -49,4 +51,13 @@ test('saves additions and removals together', async () => {
 
 test("cannot change another user's tracked repos", async () => {
   await assertFails(saveTrackingChanges('bob', { track: [repo(1)], untrack: [] }));
+});
+
+test('being offline is an error, not an empty list', async () => {
+  const online = current.db;
+  current.db = env.authenticatedContext('alice').firestore();
+  await disableNetwork(current.db as Firestore);
+  await expect(listTrackedRepos('alice')).rejects.toThrow();
+  await expect(listFriends('alice')).rejects.toThrow();
+  current.db = online;
 });

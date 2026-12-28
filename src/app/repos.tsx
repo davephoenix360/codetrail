@@ -37,10 +37,9 @@ import { useFriends } from '@/hooks/use-friends';
 import { useFeed } from '@/hooks/use-feed';
 import { useStreak } from '@/hooks/use-streak';
 import { usePushNotifications } from '@/lib/notifications';
-import { listTrackedRepos, saveTrackingChanges, trackRepo } from '@/lib/firebase-repos';
+import { listTrackedRepos, saveTrackingChanges } from '@/lib/firebase-repos';
 import type { TrackedRepo } from '@/lib/firebase-repos';
 import type { TrackingChanges } from '@/lib/repo-selection';
-import type { StreakSnapshot } from '@/lib/account-types';
 import { GitHubApiError, listMyRepos, type GitHubRepo } from '@/lib/github-api';
 import { formatShareMessage } from '@/lib/streak';
 import { Colors, Radius, Spacing } from '@/constants/theme';
@@ -103,71 +102,63 @@ export default function ReposScreen() {
   const [pickerState, setPickerState] = useState<LoadState>('loading');
   const [pickerError, setPickerError] = useState<string | null>(null);
 
-  // Bulk "track all" flow — fetches all public repos, writes them to
-  // Firestore in parallel, shows progress. Used by the empty-state CTA.
   const [bulkTracking, setBulkTracking] = useState(false);
-  const [bulkProgress, setBulkProgress] = useState<{ done: number; total: number } | null>(null);
   const [bulkError, setBulkError] = useState<string | null>(null);
 
   // Streak dashboard. Uses the stored streak cache (on the user profile)
   // if it's recent (< 1 hour) — instant render, no API call. Otherwise
   // computes via loadStreak and writes back to Firestore for next time.
-  //
-  // onUpdate is memoized with useCallback so the useStreak effect's
-  // dep array sees a stable reference. Without this, every render of
-  // ReposScreen creates a new arrow → useStreak effect re-fires on
-  // every render → setState → re-render → infinite loop ("Maximum
-  // update depth exceeded"). The hook also defensively stashes
-  // onUpdate in a ref, but the explicit memoization here makes the
-  // intent obvious to the next reader.
-  const handleStreakUpdate = useCallback(
-    (snapshot: StreakSnapshot) => {
-      // Fire-and-forget write to Firestore. The hook continues
-      // regardless; next mount will pick up the cached value.
-      void updateStreak(snapshot);
-    },
-    [updateStreak],
-  );
-
   const { state: streakState, refresh: refreshStreak } = useStreak({
     accessToken: githubAccessToken,
     login: userProfile?.login ?? null,
     repos: tracked,
     storedStreakData: userProfile?.streakData ?? null,
     storedStreakUpdatedAt: userProfile?.streakUpdatedAt ?? null,
-    onUpdate: handleStreakUpdate,
+    onUpdate: updateStreak,
   });
 
   // Friends + activity feed (Phase 3).
-  const { friends, refresh: refreshFriends } = useFriends(user?.uid ?? null);
-  const { state: feedState, entries: feedEntries, error: feedError, stale: feedStale, refresh: refreshFeed } = useFeed({
+  const {
+    state: friendsState,
+    friends,
+    error: friendsError,
+    refresh: refreshFriends,
+  } = useFriends(user?.uid ?? null);
+  const {
+    state: feedState,
+    entries: feedEntries,
+    error: feedError,
+    refreshing: feedRefreshing,
+    refresh: refreshFeed,
+  } = useFeed({
     uid: user?.uid ?? null,
     accessToken: githubAccessToken,
     friends,
+    friendsLoaded: friendsState !== 'loading',
   });
 
-  // Map useFeed's status to FeedSection's State shape.
-  const friendsOnApp = friends.filter((f) => f.isOnCodeTrail).length;
   const feedSectionState = (() => {
     if (friends.length === 0) {
+      if (friendsState === 'loading') return { status: 'loading' as const };
+      if (friendsState === 'error') {
+        return { status: 'error' as const, message: friendsError ?? 'Try again.' };
+      }
       return { status: 'zero-friends' as const };
     }
-    if (friendsOnApp === 0) {
-      // Have friends, but none are on CodeTrail — skip the feed fetch
-      // entirely. New copy: invite them to see their streaks.
-      return { status: 'not-on-app' as const };
-    }
-    if (feedState === 'loading' && feedEntries.length === 0) {
-      return { status: 'loading' as const };
-    }
-    if (feedState === 'error' && feedEntries.length === 0) {
+    if (!friends.some((f) => f.isOnCodeTrail)) return { status: 'not-on-app' as const };
+    if (feedState === 'loading') return { status: 'loading' as const };
+    if (feedState === 'error') {
       return { status: 'error' as const, message: feedError ?? 'Try again.' };
     }
-    if (feedEntries.length === 0) {
-      return { status: 'empty' as const };
-    }
-    return { status: 'ready' as const, entries: feedEntries, stale: feedStale };
+    if (feedEntries.length === 0) return { status: 'empty' as const };
+    return {
+      status: 'ready' as const,
+      entries: feedEntries,
+      refreshing: feedRefreshing,
+      error: feedError,
+    };
   })();
+  const retryFeed = friendsState === 'error' ? refreshFriends : refreshFeed;
 
   // ---- Share streak (system share sheet) ----
   // Fires the OS-native share sheet with a hype-man message. No third-party
@@ -206,17 +197,17 @@ export default function ReposScreen() {
   const trackedIds = useMemo(() => new Set(tracked.map((r) => r.repoId)), [tracked]);
 
   // ---- Firestore: load tracked repos ----
+  // A list we already have stays on screen while it reloads, and if that fails.
   const reloadTracked = useCallback(async () => {
     if (!user) return;
-    setTrackedState('loading');
+    setTrackedState((prev) => (prev === 'ready' ? 'ready' : 'loading'));
     setTrackedError(null);
     try {
-      const list = await listTrackedRepos(user.uid);
-      setTracked(list);
+      setTracked(await listTrackedRepos(user.uid));
       setTrackedState('ready');
     } catch (e) {
       setTrackedError(e instanceof Error ? e.message : 'Could not load your tracked projects.');
-      setTrackedState('error');
+      setTrackedState((prev) => (prev === 'ready' ? 'ready' : 'error'));
     }
   }, [user]);
 
@@ -251,10 +242,9 @@ export default function ReposScreen() {
     void loadAllRepos();
   }, [loadAllRepos]);
 
-  // ---- Picker closed: save what changed, in one go ----
-  const handlePickerDone = useCallback(
+  // ---- Save tracking changes, in one go ----
+  const applyTracking = useCallback(
     async (changes: TrackingChanges) => {
-      setPickerOpen(false);
       if (!user || (changes.track.length === 0 && changes.untrack.length === 0)) return;
 
       // Show the result right away; if the save fails we reload below.
@@ -290,63 +280,44 @@ export default function ReposScreen() {
     [user, refreshStreak, reloadTracked],
   );
 
-  // ---- Bulk track all: fetch all public repos + write to Firestore ----
-  //
-  // Used by the empty-state "Track all" CTA. One-click onboarding path —
-  // no per-repo tapping. Failed writes are tolerated (Promise.allSettled);
-  // the user can retry for the missing ones from the picker.
+  const handlePickerDone = useCallback(
+    (changes: TrackingChanges) => {
+      setPickerOpen(false);
+      void applyTracking(changes);
+    },
+    [applyTracking],
+  );
+
+  // ---- "Track all" on the empty state: one tap instead of the picker ----
   const handleTrackAll = useCallback(async () => {
-    if (!user || !githubAccessToken) return;
+    if (!githubAccessToken) return;
     setBulkTracking(true);
     setBulkError(null);
-    setBulkProgress(null);
     try {
       const repos = await listMyRepos(githubAccessToken);
       if (repos.length === 0) {
         setBulkError('No public projects on your GitHub to track.');
-        setBulkTracking(false);
         return;
       }
-      const trackedSet = new Set(tracked.map((r) => r.repoId));
-      const toTrack = repos.filter((r) => !trackedSet.has(r.id));
-      if (toTrack.length === 0) {
-        setBulkError('All your public projects are already tracked.');
-        setBulkTracking(false);
-        return;
-      }
-      setBulkProgress({ done: 0, total: toTrack.length });
-      let done = 0;
-      await Promise.allSettled(
-        toTrack.map(async (repo) => {
-          await trackRepo(user.uid, repo);
-          done++;
-          setBulkProgress({ done, total: toTrack.length });
-        }),
-      );
-      // Refresh the tracked list so the dashboard reflects the new repos,
-      // and the streak cache recomputes (or stays cached — the streak hook
-      // decides based on age).
-      await reloadTracked();
-      void refreshStreak();
+      await applyTracking({ track: repos, untrack: [] });
     } catch (e) {
       setBulkError(
         e instanceof Error ? e.message : 'Could not track your projects. Try again.',
       );
     } finally {
       setBulkTracking(false);
-      setBulkProgress(null);
     }
-  }, [user, githubAccessToken, tracked, reloadTracked, refreshStreak]);
+  }, [githubAccessToken, applyTracking]);
 
   // ---- Pull-to-refresh: reload tracked repos, streak, friends, feed ----
   const onRefresh = useCallback(async () => {
     setRefreshing(true);
     try {
       await Promise.all([
-        reloadTracked(),
-        Promise.resolve(refreshStreak()),
-        Promise.resolve(refreshFriends()),
-        Promise.resolve(refreshFeed()),
+        // In this order, so the streak counts the repos just loaded.
+        reloadTracked().then(refreshStreak),
+        refreshFriends(),
+        refreshFeed(),
       ]);
     } finally {
       setRefreshing(false);
@@ -449,7 +420,7 @@ export default function ReposScreen() {
               <FeedSection
                 state={feedSectionState}
                 onRefresh={refreshFeed}
-                onRetry={refreshFeed}
+                onRetry={retryFeed}
               />
             </View>
             <View style={styles.emptyState}>
@@ -465,10 +436,6 @@ export default function ReposScreen() {
               {bulkError ? (
                 <ThemedText type="small" style={[styles.errorText, styles.spacedTop]}>
                   {bulkError}
-                </ThemedText>
-              ) : bulkTracking && bulkProgress ? (
-                <ThemedText type="small" style={[styles.muted, styles.spacedTop]}>
-                  Tracking {bulkProgress.done} of {bulkProgress.total}…
                 </ThemedText>
               ) : null}
               <Pressable
@@ -530,7 +497,7 @@ export default function ReposScreen() {
                     <FeedSection
                       state={feedSectionState}
                       onRefresh={refreshFeed}
-                      onRetry={refreshFeed}
+                      onRetry={retryFeed}
                     />
                   </View>
                   <ThemedText type="h3" style={[styles.trackedHeader, styles.spacedTop]}>
@@ -582,8 +549,9 @@ export default function ReposScreen() {
           visible={pickerOpen}
           repos={allRepos}
           trackedIds={trackedIds}
-          loading={pickerState === 'loading'}
-          error={pickerError}
+          // Reopening shows the last list while a new one loads.
+          loading={pickerState === 'loading' && allRepos.length === 0}
+          error={allRepos.length === 0 ? pickerError : null}
           onRefresh={loadAllRepos}
           onDone={handlePickerDone}
         />

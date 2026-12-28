@@ -100,7 +100,7 @@ export default function FriendsScreen() {
       {userProfile?.login ? (
         <ThemedText type="small" style={styles.subhead}>
           {friends.length > 0
-            ? `Friends see your streak and you see theirs.\n${friends.length} of ${FRIEND_CAP} following`
+            ? `Their ships appear in your feed.\n${friends.length} of ${FRIEND_CAP} following`
             : 'Add up to 25 friends. Their ships appear in your feed.'}
         </ThemedText>
       ) : null}

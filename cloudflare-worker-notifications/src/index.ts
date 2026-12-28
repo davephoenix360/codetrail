@@ -69,10 +69,8 @@ export default {
   /**
    * HTTP fetch handler. Routes:
    *   GET /health → { ok: true, schedule: "0 * * * *" }
-   *   GET /test?uid=<uid>   → fires a test push to the given uid (or default to "me")
+   *   GET /test?uid=<uid>   → fires a test push to the given uid
    *                            Requires Authorization: Bearer <TEST_AUTH_TOKEN>.
-   *   GET /test/me          → shortcut for /test?uid=AC2OdH3GOvbvd04nXHwI5Jpv13
-   *                            (the signed-in user, hardcoded for convenience)
    *   *                     → 404
    *
    * The /test route does NOT call markNotificationSent — the real cron run
@@ -96,7 +94,7 @@ export default {
       });
     }
 
-    if (url.pathname === '/test' || url.pathname === '/test/me') {
+    if (url.pathname === '/test') {
       // Auth — only callers with the secret can fire a test push.
       const auth = request.headers.get('Authorization') ?? '';
       const expected = `Bearer ${env.TEST_AUTH_TOKEN ?? ''}`;
@@ -107,10 +105,9 @@ export default {
         );
       }
 
-      // Resolve target uid.
-      let uid = url.searchParams.get('uid');
-      if (url.pathname === '/test/me' || uid === 'me' || !uid) {
-        uid = 'AC2OdH3GOvbvd04nXHwI5Jpv13'; // davephoenix360
+      const uid = url.searchParams.get('uid');
+      if (!uid) {
+        return Response.json({ ok: false, error: 'add ?uid=<your uid>' }, { status: 400 });
       }
 
       try {

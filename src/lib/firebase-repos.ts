@@ -11,9 +11,8 @@
 import {
   collection,
   doc,
-  getDocs,
+  getDocsFromServer,
   serverTimestamp,
-  setDoc,
   writeBatch,
 } from 'firebase/firestore';
 
@@ -103,16 +102,10 @@ function stripNulls<T extends Record<string, unknown>>(
 
 /** List all tracked repos for a user. Returns an empty array if none. */
 export async function listTrackedRepos(uid: string): Promise<TrackedRepo[]> {
-  const snap = await getDocs(trackedReposCol(uid));
+  // From the server: offline, `getDocs` would return an empty list instead
+  // of failing, which looks like a user who tracks nothing.
+  const snap = await getDocsFromServer(trackedReposCol(uid));
   return snap.docs.map((d) => d.data() as TrackedRepo);
-}
-
-/** Check whether a specific repo is tracked by a user. */
-export function isTracked(
-  trackedRepos: TrackedRepo[],
-  repoFullName: string,
-): boolean {
-  return trackedRepos.some((r) => r.repoFullName === repoFullName);
 }
 
 // ---------------------------------------------------------------------------
@@ -132,26 +125,6 @@ function trackedRepoPayload(repo: GitHubRepo) {
     trackedAt: serverTimestamp(),
     lastFetchedAt: Date.now(),
   });
-}
-
-/** Add (or update) a tracked repo. The GitHub repo ID is the doc ID. */
-export async function trackRepo(uid: string, repo: GitHubRepo): Promise<void> {
-  const cleaned = trackedRepoPayload(repo);
-
-  if (__DEV__) {
-    console.log(`[firebase-repos] trackRepo → users/${uid}/trackedRepos/${repo.id}`);
-  }
-
-  try {
-    await setDoc(trackedRepoDoc(uid, repo.id), cleaned, { merge: true });
-    if (__DEV__) console.log(`[firebase-repos] trackRepo OK for ${repo.fullName}`);
-  } catch (e) {
-    if (__DEV__) {
-      console.error(`[firebase-repos] trackRepo FAILED for ${repo.fullName}`);
-      console.error('[firebase-repos] full error:', e);
-    }
-    throw e;
-  }
 }
 
 /** Save everything changed in the picker as one write: all of it or none. */

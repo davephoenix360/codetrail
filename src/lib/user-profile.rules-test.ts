@@ -4,10 +4,10 @@ import {
   initializeTestEnvironment,
   type RulesTestEnvironment,
 } from '@firebase/rules-unit-testing';
-import { doc, setDoc, type Firestore } from 'firebase/firestore';
+import { doc, getDoc, setDoc, type Firestore } from 'firebase/firestore';
 import { afterAll, beforeAll, expect, test, vi } from 'vitest';
 
-import { watchProfile } from './user-profile';
+import { clearPushToken, savePushRegistration, watchProfile } from './user-profile';
 
 const current = vi.hoisted(() => ({ db: undefined as unknown }));
 vi.mock('./firebase', () => ({
@@ -48,4 +48,11 @@ test("reports an error when the profile can't be read", async () => {
   const stop = watchProfile('someone-else', vi.fn(), onError);
   await vi.waitFor(() => expect(onError).toHaveBeenCalled());
   stop();
+});
+
+test('signing out stops pushes without touching the rest of the profile', async () => {
+  await savePushRegistration('alice', 'token', 'UTC');
+  await clearPushToken('alice');
+  const saved = await getDoc(doc(current.db as Firestore, 'users', 'alice'));
+  expect(saved.data()).toMatchObject({ expoPushToken: null, timezone: 'UTC', login: 'alice' });
 });

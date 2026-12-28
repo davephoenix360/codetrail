@@ -33,17 +33,20 @@
  * We stash both in refs and update the refs on every render, so the
  * effect always reads the latest values when it fires, but the
  * effect's identity stays stable. The effect's deps are only the
- * things that should *cause* a re-fetch: `accessToken`, `login`,
- * `repos`, and the `refreshTick` counter.
+ * things that should *cause* a re-fetch: `accessToken`, `login`, the
+ * set of repos, and the `refreshTick` counter.
  */
 import { useCallback, useEffect, useRef, useState } from 'react';
 
 import { GitHubApiError } from '@/lib/github-api';
-import { loadStreak, shouldPersistStreak, type StreakResult } from '@/lib/streak';
+import {
+  isStreakCacheFresh,
+  loadStreak,
+  shouldPersistStreak,
+  type StreakResult,
+} from '@/lib/streak';
 import type { TrackedRepo } from '@/lib/firebase-repos';
 import type { StreakSnapshot } from '@/lib/account-types';
-
-const CACHE_TTL_MS = 60 * 60 * 1000; // 1 hour
 
 export interface UseStreakArgs {
   /** GitHub OAuth access token. Null if not loaded yet. */
@@ -110,11 +113,6 @@ function resultToSnapshot(result: StreakResult): StreakSnapshot {
   };
 }
 
-function isCacheFresh(updatedAt: number | null | undefined): boolean {
-  if (!updatedAt) return false;
-  return Date.now() - updatedAt < CACHE_TTL_MS;
-}
-
 export function useStreak({
   accessToken,
   login,
@@ -142,6 +140,12 @@ export function useStreak({
   const cacheRef = useRef({ storedStreakData, storedStreakUpdatedAt });
   cacheRef.current = { storedStreakData, storedStreakUpdatedAt };
 
+  // Re-reading the same repos gives a new array; only a different set of
+  // repos should restart the load.
+  const reposRef = useRef(repos);
+  reposRef.current = repos;
+  const repoKey = repos.map((r) => r.repoFullName).sort().join(',');
+
   const refresh = useCallback(() => {
     setRefreshTick((t) => t + 1);
   }, []);
@@ -152,7 +156,7 @@ export function useStreak({
       setState({ status: 'idle' });
       return;
     }
-    if (repos.length === 0) {
+    if (!repoKey) {
       // No repos tracked — no streak to compute. Render the empty state
       // from the parent instead of an error.
       setState({ status: 'idle' });
@@ -166,7 +170,7 @@ export function useStreak({
     // point in hitting the API again.
     if (refreshTick === 0) {
       const { storedStreakData: cache, storedStreakUpdatedAt: updatedAt } = cacheRef.current;
-      if (cache && isCacheFresh(updatedAt)) {
+      if (cache && isStreakCacheFresh(cache, updatedAt)) {
         if (__DEV__) {
           console.log('[useStreak] cache hit', {
             streak: cache.streak,
@@ -192,7 +196,7 @@ export function useStreak({
 
     void (async () => {
       try {
-        const data = await loadStreak(accessToken, login, repos, { signal: ac.signal });
+        const data = await loadStreak(accessToken, login, reposRef.current, { signal: ac.signal });
         if (ac.signal.aborted) return;
         setState({ status: 'ready', data, fromCache: false });
         const savedStreak = cacheRef.current.storedStreakData?.streak ?? 0;
@@ -213,7 +217,7 @@ export function useStreak({
     })();
 
     return () => ac.abort();
-  }, [accessToken, login, repos, refreshTick]);
+  }, [accessToken, login, repoKey, refreshTick]);
 
   return { state, refresh };
 }

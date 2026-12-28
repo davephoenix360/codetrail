@@ -10,7 +10,7 @@
  * - Browser hands control back to the app
  * - The persisted auth state (via `initializeAuth` + `getReactNativePersistence`
  *   in src/lib/firebase.ts) restores the signed-in user
- * - `onAuthStateChanged` in src/hooks/use-auth.ts fires and updates the UI
+ * - `onAuthStateChanged` in src/hooks/use-auth.tsx fires and updates the UI
  *
  * We DON'T need `getRedirectResult` like we would on web. That function only
  * exists to clean up `window.location` after a web redirect — it has no
@@ -25,16 +25,19 @@ import * as WebBrowser from 'expo-web-browser';
 import { Stack } from 'expo-router';
 
 import { Colors } from '@/constants/theme';
+import { AuthProvider } from '@/hooks/use-auth';
 
 WebBrowser.maybeCompleteAuthSession();
 
 export default function RootLayout() {
   return (
-    <Stack
-      screenOptions={{
-        headerShown: false,
-        contentStyle: { backgroundColor: Colors.dark.bg },
-      }}
-    />
+    <AuthProvider>
+      <Stack
+        screenOptions={{
+          headerShown: false,
+          contentStyle: { backgroundColor: Colors.dark.bg },
+        }}
+      />
+    </AuthProvider>
   );
 }

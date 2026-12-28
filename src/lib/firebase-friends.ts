@@ -11,7 +11,7 @@
  * deep-linking later.
  *
  * Design notes:
- *  - The friend list is small (MVP cap: 25). A simple `getDocs` on the
+ *  - The friend list is small (MVP cap: 25). A single read of the
  *    subcollection is fine. No pagination needed.
  *  - We don't enforce the 25-cap server-side (would need a counter or a
  *    security rule on write count). The UI enforces it on add.
@@ -23,7 +23,7 @@ import {
   collection,
   deleteDoc,
   doc,
-  getDocs,
+  getDocsFromServer,
   orderBy,
   query,
   serverTimestamp,
@@ -192,7 +192,8 @@ export async function listFriends(uid: string): Promise<Friend[]> {
     collection(db, 'users', uid, 'friends'),
     orderBy('addedAt', 'desc'),
   );
-  const snap = await getDocs(q);
+  // From the server, so being offline is an error and not an empty list.
+  const snap = await getDocsFromServer(q);
   const list = snap.docs.map((d) => friendFromDoc(d.id, d.data() as FriendDocRaw));
   return await reconcileFriendIndex(uid, list);
 }

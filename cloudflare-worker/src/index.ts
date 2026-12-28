@@ -370,8 +370,8 @@ interface FeedEntry {
   };
   repo: {
     fullName: string;
-    commitCount: number; // commits in the busiest repo
-    totalCommits: number; // total across ALL repos for this friend-day
+    commitCount: number; // that day's commits in the busiest repo
+    totalCommits: number; // that day's commits across ALL repos
     latestSha: string;
     latestMessage: string;
   };
@@ -452,71 +452,44 @@ async function handleGetFriendFeed(
       // Client-side filter: skip repos not pushed to in the window.
       // (The `since` query param on this endpoint is ignored by GitHub.)
       const activeRepos = repos.filter(
-        (r) => r.pushed_at && r.pushed_at >= sinceIso,
+        (r) => !r.private && r.pushed_at && r.pushed_at >= sinceIso,
       );
 
-      // 2. For each repo, get commits by this friend in the window.
-      //    Skip repos with 0 commits.
-      interface PerRepoCommits {
-        repo: { fullName: string; commitCount: number; latestSha: string; latestMessage: string };
-        date: string;
-      }
-      const perRepoCommits: PerRepoCommits[] = [];
-
+      // 2. Group each repo's commits by the (UTC) day they were made.
+      const byDate = new Map<string, FeedEntry['repo'][]>();
       for (const repo of activeRepos) {
-        if (repo.private) continue; // Shouldn't happen with type=public, but defensive.
-        const [owner, repoName] = repo.full_name.split('/');
-        if (!owner || !repoName) continue;
-
-        const commitsPath =
-          `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repoName)}/commits` +
-          `?author=${encodeURIComponent(friend.login)}` +
-          `&since=${encodeURIComponent(sinceIso)}&per_page=100`;
         const commits = await callGitHub<GitHubCommitListItemRaw[]>(
           body.accessToken,
-          commitsPath,
+          `/repos/${repo.full_name}/commits` +
+            `?author=${encodeURIComponent(friend.login)}` +
+            `&since=${encodeURIComponent(sinceIso)}&per_page=100`,
         );
-        if (commits.length === 0) continue;
-
-        // Use the first (most recent) commit's date as the entry's date.
-        // `commits` is newest-first.
-        const latest = commits[0];
-        const dateStr =
-          latest.commit.author?.date ?? latest.commit.committer?.date ?? '';
-        if (!dateStr) continue;
-        const date = dateStr.slice(0, 10); // YYYY-MM-DD (UTC)
-
-        perRepoCommits.push({
-          repo: {
-            fullName: repo.full_name,
-            commitCount: commits.length,
-            latestSha: latest.sha,
-            latestMessage: latest.commit.message.split('\n')[0].slice(0, 200), // truncate
-          },
-          date,
-        });
-      }
-
-      // 3. Aggregate per-day: pick the busiest repo for that day, and
-      //    sum total commits across all repos for the "+ N more" copy.
-      interface DayBucket {
-        busiest: PerRepoCommits;
-        totalCommits: number;
-      }
-      const byDate = new Map<string, DayBucket>();
-      for (const c of perRepoCommits) {
-        const existing = byDate.get(c.date);
-        if (existing) {
-          existing.totalCommits += c.repo.commitCount;
-          if (c.repo.commitCount > existing.busiest.repo.commitCount) {
-            existing.busiest = c;
+        const repoDays = new Map<string, FeedEntry['repo']>();
+        for (const { sha, commit } of commits) {
+          const date = (commit.author?.date ?? commit.committer?.date ?? '').slice(0, 10);
+          // `since` goes by commit date, so a rebase can bring in older work.
+          if (date < sinceIso.slice(0, 10)) continue;
+          const day = repoDays.get(date);
+          if (day) {
+            day.commitCount++;
+            continue;
           }
-        } else {
-          byDate.set(c.date, { busiest: c, totalCommits: c.repo.commitCount });
+          // Newest first, so the first commit seen for a day is its latest.
+          const first = {
+            fullName: repo.full_name,
+            commitCount: 1,
+            totalCommits: 0, // Filled in below.
+            latestSha: sha,
+            latestMessage: commit.message.split('\n')[0].slice(0, 200),
+          };
+          repoDays.set(date, first);
+          byDate.set(date, [...(byDate.get(date) ?? []), first]);
         }
       }
 
-      for (const [, c] of byDate) {
+      // 3. One entry per day: the busiest repo, plus the total across repos.
+      for (const [date, repos] of byDate) {
+        const busiest = repos.reduce((a, b) => (b.commitCount > a.commitCount ? b : a));
         entries.push({
           friend: {
             githubId: friend.githubId,
@@ -526,14 +499,8 @@ async function handleGetFriendFeed(
             isOnCodeTrail: friend.isOnCodeTrail ?? false,
             friendUid: friend.friendUid ?? null,
           },
-          repo: {
-            fullName: c.busiest.repo.fullName,
-            commitCount: c.busiest.repo.commitCount,
-            totalCommits: c.totalCommits,
-            latestSha: c.busiest.repo.latestSha,
-            latestMessage: c.busiest.repo.latestMessage,
-          },
-          date: c.busiest.date,
+          repo: { ...busiest, totalCommits: repos.reduce((sum, r) => sum + r.commitCount, 0) },
+          date,
         });
       }
     } catch (e) {
@@ -584,8 +551,8 @@ const MAX_COMMIT_PAGES = 20;
  * GitHub returns at most 100 per page, newest first, so we page until a
  * short page. MAX_COMMIT_PAGES keeps us under Workers' subrequest limit.
  *
- * GitHub answers 409 for a repo with no commits at all; that's an empty
- * list, not a failure.
+ * GitHub answers 409 for a repo with no commits at all, and 404 once a repo
+ * is deleted or made private. Both are an empty list, not a failure.
  */
 async function handleListRepoCommits(
   body: {
@@ -608,7 +575,9 @@ async function handleListRepoCommits(
       if (batch.length < 100) break;
     }
   } catch (err) {
-    if (err instanceof GitHubHttpError && err.status === 409) return jsonResponse([]);
+    if (err instanceof GitHubHttpError && (err.status === 409 || err.status === 404)) {
+      return jsonResponse([]);
+    }
     throw err;
   }
 
@@ -700,17 +669,21 @@ export default {
     // auth-callback screen in the app catches it. The app then POSTs
     // the code to the Worker for exchange.
     if (request.method === 'GET' && path === '/callback') {
-      const code = url.searchParams.get('code');
-      const state = url.searchParams.get('state');
-      if (!code) {
+      // GitHub sends `error` instead of `code` when the user declines. Pass
+      // that on too, or they'd be stranded in the browser.
+      const params = new URLSearchParams();
+      for (const name of ['code', 'error', 'error_description', 'state']) {
+        const value = url.searchParams.get(name);
+        if (value) params.set(name, value);
+      }
+      if (!params.has('code') && !params.has('error')) {
         return new Response('Missing OAuth code in callback', { status: 400 });
       }
-      // Build the deep link. Both code and state are URL-encoded in the
-      // path; the app will decode them.
-      const params = new URLSearchParams({ code });
-      if (state) params.set('state', state);
       const deepLink = `${APP_DEEP_LINK}?${params.toString()}`;
-      log('info', 'oauth-callback: redirecting to app', { hasState: !!state });
+      log('info', 'oauth-callback: redirecting to app', {
+        hasState: params.has('state'),
+        declined: params.has('error'),
+      });
       return new Response(null, {
         status: 302,
         headers: { 'Location': deepLink },
@@ -823,7 +796,8 @@ export default {
       // Any error from a handler (e.g., callGitHub throwing) lands here.
       const message = err instanceof Error ? err.message : 'Unknown error';
       log('error', 'Handler error', { path, message });
-      return jsonResponse({ error: message }, 500);
+      const status = err instanceof GitHubHttpError ? err.status : 500;
+      return jsonResponse({ error: message }, status);
     }
   },
 };
