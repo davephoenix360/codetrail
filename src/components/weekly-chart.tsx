@@ -16,7 +16,7 @@
 import { StyleSheet, View } from 'react-native';
 
 import { ThemedText } from './themed-text';
-import type { DailyCommitCount } from '@/lib/streak';
+import { weekdayLetter, type DailyCommitCount } from '@/lib/streak';
 import { Colors, Radius, Spacing } from '@/constants/theme';
 
 interface Props {
@@ -24,22 +24,10 @@ interface Props {
   /** Number of consecutive days ending today (or yesterday) with commits.
    *  Used to color the streak days differently. */
   streakLength: number;
-  /** IANA timezone — used for the day-letter labels (M, T, W…). */
-  timeZone?: string;
 }
 
-const DAY_LETTERS = ['S', 'M', 'T', 'W', 'T', 'F', 'S']; // Sunday=0, per JS Date.getDay()
 const BAR_HEIGHT_MAX = 56;
 const BAR_HEIGHT_MIN = 4;
-
-function dayLetter(dateKey: string, timeZone?: string): string {
-  const [y, m, d] = dateKey.split('-').map(Number);
-  const dt = new Date(Date.UTC(y, m - 1, d, 12, 0, 0));
-  const localDay = new Date(
-    dt.toLocaleString('en-US', { timeZone: timeZone ?? Intl.DateTimeFormat().resolvedOptions().timeZone }),
-  );
-  return DAY_LETTERS[localDay.getDay()];
-}
 
 /** Map a commit count to a color tier (0 = empty, 4 = brightest). */
 function countTier(count: number): number {
@@ -50,7 +38,7 @@ function countTier(count: number): number {
   return 4;
 }
 
-export function WeeklyChart({ weekly, streakLength, timeZone }: Props) {
+export function WeeklyChart({ weekly, streakLength }: Props) {
   if (weekly.length === 0) return null;
   const maxCount = Math.max(1, ...weekly.map((d) => d.count));
   const todayKey = weekly[weekly.length - 1]?.date;
@@ -105,7 +93,7 @@ export function WeeklyChart({ weekly, streakLength, timeZone }: Props) {
               ]}
             />
             <ThemedText type="tiny" style={[styles.dayLabel, isToday && styles.dayLabelToday]}>
-              {dayLetter(d.date, timeZone)}
+              {weekdayLetter(d.date)}
             </ThemedText>
           </View>
         );

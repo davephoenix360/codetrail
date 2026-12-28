@@ -1,3 +1,5 @@
+import type { NotificationPrefs } from './notification-prefs';
+
 /**
  * The shape of `users/{uid}` — the app-level user profile (single-account MVP).
  *
@@ -36,28 +38,7 @@ export interface StreakSnapshot {
   /** True if weekly has activity but streak is 0 (the "did you forget to push?" hint). */
   forgotToPushHint: boolean;
   /** 7-bar weekly chart, oldest first. `date` is YYYY-MM-DD (device-local). */
-  weekly: Array<{ date: string; count: number }>;
-}
-
-/**
- * Notification preferences (Phase 2.7). Stored on the user profile
- * doc, written by Settings → Notifications, read by the server-side
- * scheduler.
- *
- * See `lib/notification-prefs.ts` for the canonical shape and the
- * default values. This is a re-declaration for type-completeness on
- * the user profile; the lib file owns the source of truth.
- */
-export interface NotificationPrefsShape {
-  dailyCheckIn: boolean;
-  streakMilestones: boolean;
-  streakBroken: boolean;
-  welcomeBack: boolean;
-  friendActivity: boolean;
-  lowNoiseMode: boolean;
-  checkInTime: string;
-  timezone: string;
-  updatedAt: number;
+  weekly: { date: string; count: number }[];
 }
 
 export interface UserProfile {
@@ -92,5 +73,5 @@ export interface UserProfile {
   /** When the push token was registered (ms epoch). */
   pushRegisteredAt?: number | null;
   /** User's notification preferences. */
-  notificationPrefs?: NotificationPrefsShape;
+  notificationPrefs?: Partial<NotificationPrefs>;
 }

@@ -12,8 +12,8 @@
  *  - error:   "Couldn't load your friends' ships." + retry
  *  - ready:   the list of <FeedEntry />
  *
- * If `stale` is true (cache > 1 hour), we add a tiny "updated 2h ago"
- * line at the top so the user knows we have older data.
+ * In `ready`, the header shows a spinner while refreshing, and a line above
+ * the entries if the last refresh failed.
  *
  * Hype-man voice. See `~/.hermes/skills/creative/codetrail-design/
  * references/copy-bank.md`.
@@ -29,7 +29,7 @@ import { Colors, Radius, Spacing } from '@/constants/theme';
 
 type State =
   | { status: 'loading' }
-  | { status: 'ready'; entries: FeedEntryT[]; stale: boolean }
+  | { status: 'ready'; entries: FeedEntryT[]; refreshing: boolean; error: string | null }
   | { status: 'empty' }
   | { status: 'not-on-app' }
   | { status: 'zero-friends' }
@@ -46,7 +46,7 @@ export function FeedSection({ state, onRefresh, onRetry }: Props) {
     return (
       <View style={styles.card}>
         <ThemedText type="small" style={styles.muted}>
-          Catching up on everyone's ships…
+          Catching up on everyone&apos;s ships…
         </ThemedText>
       </View>
     );
@@ -56,10 +56,10 @@ export function FeedSection({ state, onRefresh, onRetry }: Props) {
     return (
       <View style={styles.card}>
         <ThemedText type="h3" style={styles.heading}>
-          Your friends' ships
+          Your friends&apos; ships
         </ThemedText>
         <ThemedText type="small" style={styles.muted}>
-          Follow a friend to see what they're shipping.
+          Follow a friend to see what they&apos;re shipping.
         </ThemedText>
         <Pressable
           onPress={() => router.push('/friends')}
@@ -77,7 +77,7 @@ export function FeedSection({ state, onRefresh, onRetry }: Props) {
     return (
       <View style={styles.card}>
         <ThemedText type="h3" style={styles.heading}>
-          Your friends' ships
+          Your friends&apos; ships
         </ThemedText>
         <View style={styles.notOnAppBlock}>
           <ThemedText style={styles.bigEmoji} accessibilityElementsHidden>
@@ -103,7 +103,7 @@ export function FeedSection({ state, onRefresh, onRetry }: Props) {
     return (
       <View style={styles.card}>
         <ThemedText type="h3" style={styles.heading}>
-          Your friends' ships
+          Your friends&apos; ships
         </ThemedText>
         <View style={styles.notOnAppBlock}>
           <ThemedText style={styles.bigEmoji} accessibilityElementsHidden>
@@ -124,7 +124,7 @@ export function FeedSection({ state, onRefresh, onRetry }: Props) {
           <View style={styles.errorDot} />
           <View style={{ flex: 1 }}>
             <ThemedText type="smallBold" style={styles.errorTitle}>
-              Couldn't load your friends' ships
+              Couldn&apos;t load your friends&apos; ships
             </ThemedText>
             <ThemedText type="small" style={styles.errorMsg}>
               {state.message}
@@ -148,27 +148,33 @@ export function FeedSection({ state, onRefresh, onRetry }: Props) {
     <View style={styles.card}>
       <View style={styles.headerRow}>
         <ThemedText type="h3" style={styles.heading}>
-          Your friends' ships
+          Your friends&apos; ships
         </ThemedText>
         <Pressable
           onPress={onRefresh}
+          disabled={state.refreshing}
           accessibilityRole="button"
           accessibilityLabel="Refresh feed"
           hitSlop={8}
           style={({ pressed }) => [styles.refreshBtn, pressed && styles.btnPressed]}
         >
-          {state.stale ? (
+          {state.refreshing ? (
+            <ActivityIndicator color={Colors.dark.accent} size="small" />
+          ) : (
             <>
               <Ionicons name="refresh-outline" size={14} color={Colors.dark.accent} />
               <ThemedText type="smallBold" style={[styles.refreshLabel, { marginLeft: 4 }]}>
                 Refresh
               </ThemedText>
             </>
-          ) : (
-            <ActivityIndicator color={Colors.dark.accent} size="small" />
           )}
         </Pressable>
       </View>
+      {state.error ? (
+        <ThemedText type="small" style={styles.muted}>
+          Couldn&apos;t refresh. {state.error}
+        </ThemedText>
+      ) : null}
       {state.entries.map((entry) => (
         <FeedEntry key={`${entry.friend.githubId}-${entry.date}`} entry={entry} />
       ))}

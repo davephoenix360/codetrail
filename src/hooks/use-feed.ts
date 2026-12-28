@@ -1,149 +1,116 @@
 /**
- * useFeed — cache-first hook for the friends activity feed.
+ * useFeed — the friends' activity feed, cache first.
  *
- * Strategy:
- *  - On mount, show the cached entries immediately (if any)
- *  - If cache is stale OR missing, trigger a fresh fetch
- *  - On fetch error, keep showing the cache (if present) and surface
- *    a "couldn't refresh" error so the UI can show a small banner
- *  - No auto-polling. Pull-to-refresh on the parent screen does it.
+ *  - Shows the cached entries immediately, if there are any.
+ *  - Fetches only when the cache is over an hour old or doesn't cover every
+ *    friend. Each fetch costs several GitHub calls per friend.
+ *  - `refresh()` always fetches. If it fails, existing entries stay up.
  *
- * The hook re-fetches when the friends list changes (so adding a
- * friend triggers an immediate feed refresh) but NOT on every render.
+ * Only friends on CodeTrail are included.
  */
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
-import type { FeedEntry, FeedResponse } from '@/lib/github-api';
-import { getFriendFeed, GitHubApiError } from '@/lib/github-api';
-import { getCachedFeed, isStale, setCachedFeed } from '@/lib/feed-cache';
+import { feedProblem, isFeedFresh } from '@/lib/feed';
+import { getCachedFeed, setCachedFeed } from '@/lib/feed-cache';
 import type { Friend } from '@/lib/firebase-friends';
+import { getFriendFeed, type FeedEntry } from '@/lib/github-api';
 
 interface UseFeedInput {
   uid: string | null;
   accessToken: string | null;
   friends: Friend[];
+  /** False until `friends` has been read, so "none yet" isn't taken as "none". */
+  friendsLoaded: boolean;
 }
 
 interface UseFeedResult {
-  state: 'loading' | 'ready' | 'error' | 'empty';
+  state: 'loading' | 'ready' | 'error';
   entries: FeedEntry[];
   error: string | null;
-  stale: boolean; // true if cache exists but is older than 1 hour
+  /** True while a fetch is running. */
+  refreshing: boolean;
   refresh: () => Promise<void>;
 }
 
-export function useFeed({ uid, accessToken, friends }: UseFeedInput): UseFeedResult {
+export function useFeed({
+  uid,
+  accessToken,
+  friends,
+  friendsLoaded,
+}: UseFeedInput): UseFeedResult {
   const [entries, setEntries] = useState<FeedEntry[]>([]);
-  const [stale, setStale] = useState(false);
-  const [state, setState] = useState<'loading' | 'ready' | 'error' | 'empty'>('loading');
+  const [state, setState] = useState<UseFeedResult['state']>('loading');
   const [error, setError] = useState<string | null>(null);
+  const [refreshing, setRefreshing] = useState(false);
 
-  // Track the most recent fetch so we can ignore late-arriving results
-  // (e.g. if a fast second refresh is fired before a slow first one).
+  const friendsOnApp = useMemo(() => friends.filter((f) => f.isOnCodeTrail), [friends]);
+  // `friends` is a new array after every reload; this only changes with its contents.
+  const friendKey = friendsOnApp.map((f) => f.githubId).sort((a, b) => a - b).join(',');
+
+  // Identifies the latest fetch, so a slow older one can't overwrite it.
   const fetchIdRef = useRef(0);
 
   const refresh = useCallback(async () => {
-    if (!uid || !accessToken) return;
-
-    // Filter to friends who are on CodeTrail. Friends off the platform
-    // are still shown in the friend list (so the user can manage them)
-    // but we don't fetch their commit data — they probably aren't
-    // tracking the same way, and the user's feed is more useful if it
-    // focuses on people who are also on the app.
-    const friendsOnApp = friends.filter((f) => f.isOnCodeTrail);
-
-    if (friendsOnApp.length === 0) {
-      setEntries([]);
-      setStale(false);
-      setState('empty');
-      setError(null);
-      return;
-    }
-    const myFetchId = ++fetchIdRef.current;
+    if (!uid || !accessToken || friendsOnApp.length === 0) return;
+    const fetchId = ++fetchIdRef.current;
+    setRefreshing(true);
     setError(null);
-    if (__DEV__) {
-      console.log('[useFeed] refreshing', {
-        friendsTotal: friends.length,
-        friendsOnApp: friendsOnApp.length,
-        fetchId: myFetchId,
-      });
-    }
+    setState((prev) => (prev === 'error' ? 'loading' : prev));
     try {
-      const response: FeedResponse = await getFriendFeed(
-        accessToken,
-        friendsOnApp.map((f) => ({
-          githubId: f.githubId,
-          login: f.login,
-          avatarUrl: f.avatarUrl,
-          htmlUrl: f.htmlUrl,
-          isOnCodeTrail: f.isOnCodeTrail,
-          friendUid: f.friendUid,
-        })),
-        { days: 7, maxFriends: 25 },
-      );
-      // Bail if a newer fetch has started.
-      if (myFetchId !== fetchIdRef.current) return;
-      if (__DEV__) {
-        console.log('[useFeed] response', {
-          entries: response.entries.length,
-          failedFriends: response.failedFriends,
-          rateLimited: response.rateLimited,
-        });
-      }
+      const response = await getFriendFeed(accessToken, friendsOnApp, { days: 7, maxFriends: 25 });
+      const problem = feedProblem(response, friendsOnApp.length);
+      if (problem) throw new Error(problem);
+      if (fetchId !== fetchIdRef.current) return;
       setEntries(response.entries);
-      setStale(false);
-      setState(response.entries.length === 0 ? 'empty' : 'ready');
-      void setCachedFeed(uid, response);
-    } catch (e) {
-      if (myFetchId !== fetchIdRef.current) return;
-      const msg =
-        e instanceof GitHubApiError
-          ? e.message
-          : e instanceof Error
-            ? e.message
-            : 'Could not load your friends\' ships.';
-      if (__DEV__) {
-        console.warn('[useFeed] refresh failed:', msg);
+      setState('ready');
+      // Don't keep an incomplete feed for an hour; retry on the next visit.
+      if (response.failedFriends.length === 0) {
+        void setCachedFeed(uid, response, friendsOnApp.map((f) => f.githubId));
       }
-      setError(msg);
-      setState(entries.length > 0 ? 'ready' : 'error');
+    } catch (e) {
+      if (fetchId !== fetchIdRef.current) return;
+      if (__DEV__) console.warn('[useFeed] refresh failed:', e);
+      setError(e instanceof Error ? e.message : 'Try again.');
+      setState((prev) => (prev === 'ready' ? 'ready' : 'error'));
+    } finally {
+      if (fetchId === fetchIdRef.current) setRefreshing(false);
     }
-  }, [uid, accessToken, friends, entries.length]);
+  }, [uid, accessToken, friendsOnApp]);
 
-  // Initial mount: show cache, then refresh in background if stale.
   useEffect(() => {
+    if (!uid || !accessToken || !friendsLoaded) return;
     let cancelled = false;
     void (async () => {
-      if (!uid) {
+      const friendIds = friendKey ? friendKey.split(',').map(Number) : [];
+      if (friendIds.length === 0) {
+        fetchIdRef.current++; // Drop any fetch for friends since removed.
         setEntries([]);
-        setState('empty');
+        setError(null);
+        setRefreshing(false);
+        setState('ready');
         return;
       }
       const cached = await getCachedFeed(uid);
       if (cancelled) return;
       if (cached) {
-        setEntries(cached.response.entries);
-        setStale(isStale(cached));
-        setState(cached.response.entries.length === 0 ? 'empty' : 'ready');
-        // If stale OR no friends yet in cache, refresh in background.
-        if (isStale(cached) || friends.length > 0) {
-          void refresh();
-        }
-      } else if (friends.length > 0) {
-        // No cache, have friends: show loading then fetch.
-        setState('loading');
-        await refresh();
-      } else {
-        setState('empty');
+        // Leave out friends removed since it was saved.
+        const shown = cached.response.entries.filter((e) =>
+          friendIds.includes(e.friend.githubId),
+        );
+        const fresh = isFeedFresh(cached, friendIds);
+        setEntries(shown);
+        if (fresh || shown.length > 0) setState('ready');
+        if (fresh) return;
       }
+      await refresh();
     })();
     return () => {
       cancelled = true;
     };
-    // Intentionally only re-run on identity change. `refresh` is stable
-    // via its useCallback deps; we don't want to re-fetch on every render.
+    // `refresh` changes whenever the friends list is re-read; `friendKey`
+    // already covers the changes that need a new feed.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [uid, friends.length === 0, friends.length]);
+  }, [uid, accessToken, friendsLoaded, friendKey]);
 
-  return { state, entries, error, stale, refresh };
+  return { state, entries, error, refreshing, refresh };
 }

@@ -20,7 +20,7 @@
  *   - Check-in time: 8 PM local. Late enough that you've had a workday
  *     to ship, early enough that you can still ship before midnight.
  */
-import { doc, getDoc, serverTimestamp, setDoc } from 'firebase/firestore';
+import { doc, serverTimestamp, setDoc } from 'firebase/firestore';
 
 import { db } from './firebase';
 
@@ -66,40 +66,12 @@ export function defaultNotificationPrefs(timezone?: string): NotificationPrefs {
   };
 }
 
-/**
- * Read the user's notification prefs from Firestore. Returns the
- * default prefs (with the device's current timezone) if the doc
- * doesn't have any prefs yet.
- *
- * The user's profile doc is the source of truth — we don't store
- * prefs in a separate sub-collection because they're small (8 fields)
- * and always read together with the profile.
- */
-export async function getNotificationPrefs(
-  uid: string,
-  fallbackTimezone?: string,
-): Promise<NotificationPrefs> {
-  try {
-    const snap = await getDoc(doc(db, 'users', uid));
-    if (!snap.exists()) {
-      return defaultNotificationPrefs(fallbackTimezone);
-    }
-    const data = snap.data() as { notificationPrefs?: Partial<NotificationPrefs> };
-    if (!data.notificationPrefs) {
-      return defaultNotificationPrefs(fallbackTimezone);
-    }
-    // Merge with defaults so newly added fields get sensible values
-    // when an old prefs doc is read.
-    return {
-      ...defaultNotificationPrefs(fallbackTimezone),
-      ...data.notificationPrefs,
-    };
-  } catch (e) {
-    if (__DEV__) {
-      console.warn('[notification-prefs] failed to read prefs:', e);
-    }
-    return defaultNotificationPrefs(fallbackTimezone);
-  }
+/** The saved prefs, with defaults for anything the user hasn't changed. */
+export function resolveNotificationPrefs(
+  saved: Partial<NotificationPrefs> | undefined,
+  timezone: string,
+): NotificationPrefs {
+  return { ...defaultNotificationPrefs(timezone), ...saved };
 }
 
 /**

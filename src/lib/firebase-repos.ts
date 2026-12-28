@@ -10,15 +10,15 @@
  */
 import {
   collection,
-  deleteDoc,
   doc,
-  getDocs,
+  getDocsFromServer,
   serverTimestamp,
-  setDoc,
+  writeBatch,
 } from 'firebase/firestore';
 
 import { db } from './firebase';
 import type { GitHubRepo } from './github-api';
+import type { TrackingChanges } from './repo-selection';
 
 // ---------------------------------------------------------------------------
 // Type
@@ -102,26 +102,19 @@ function stripNulls<T extends Record<string, unknown>>(
 
 /** List all tracked repos for a user. Returns an empty array if none. */
 export async function listTrackedRepos(uid: string): Promise<TrackedRepo[]> {
-  const snap = await getDocs(trackedReposCol(uid));
+  // From the server: offline, `getDocs` would return an empty list instead
+  // of failing, which looks like a user who tracks nothing.
+  const snap = await getDocsFromServer(trackedReposCol(uid));
   return snap.docs.map((d) => d.data() as TrackedRepo);
-}
-
-/** Check whether a specific repo is tracked by a user. */
-export function isTracked(
-  trackedRepos: TrackedRepo[],
-  repoFullName: string,
-): boolean {
-  return trackedRepos.some((r) => r.repoFullName === repoFullName);
 }
 
 // ---------------------------------------------------------------------------
 // Writes
 // ---------------------------------------------------------------------------
 
-/** Add (or update) a tracked repo. The GitHub repo ID is the doc ID. */
-export async function trackRepo(uid: string, repo: GitHubRepo): Promise<void> {
-  const path = `users/${uid}/trackedRepos/${repo.id}`;
-  const rawPayload = {
+/** What we store for a newly tracked repo. */
+function trackedRepoPayload(repo: GitHubRepo) {
+  return stripNulls({
     repoId: repo.id,
     repoFullName: repo.fullName,
     name: repo.name,
@@ -131,26 +124,17 @@ export async function trackRepo(uid: string, repo: GitHubRepo): Promise<void> {
     updatedAt: repo.updatedAt,
     trackedAt: serverTimestamp(),
     lastFetchedAt: Date.now(),
-  };
-  const cleaned = stripNulls(rawPayload);
-
-  if (__DEV__) {
-    console.log(`[firebase-repos] trackRepo → ${path}`);
-  }
-
-  try {
-    await setDoc(trackedRepoDoc(uid, repo.id), cleaned, { merge: true });
-    if (__DEV__) console.log(`[firebase-repos] trackRepo OK for ${repo.fullName}`);
-  } catch (e) {
-    if (__DEV__) {
-      console.error(`[firebase-repos] trackRepo FAILED for ${repo.fullName}`);
-      console.error('[firebase-repos] full error:', e);
-    }
-    throw e;
-  }
+  });
 }
 
-/** Remove a tracked repo by its GitHub repo ID. No-op if it wasn't tracked. */
-export async function untrackRepo(uid: string, repoId: number): Promise<void> {
-  await deleteDoc(trackedRepoDoc(uid, repoId));
+/** Save everything changed in the picker as one write: all of it or none. */
+export async function saveTrackingChanges(uid: string, changes: TrackingChanges): Promise<void> {
+  const batch = writeBatch(db);
+  for (const repo of changes.track) {
+    batch.set(trackedRepoDoc(uid, repo.id), trackedRepoPayload(repo), { merge: true });
+  }
+  for (const repoId of changes.untrack) {
+    batch.delete(trackedRepoDoc(uid, repoId));
+  }
+  await batch.commit();
 }

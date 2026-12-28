@@ -40,10 +40,10 @@
  *                                           (NEVER embed in the app)
  *
  * Required GitHub OAuth app config:
- *   Authorization callback URL = codetrail://auth/callback
+ *   Authorization callback URL = <EXPO_PUBLIC_CODETRAIL_EXCHANGE_URL>/callback
  */
 import { useEffect, useRef, useState } from 'react';
-import { Pressable, Text, ActivityIndicator, StyleSheet } from 'react-native';
+import { ActivityIndicator, Alert, Pressable, StyleSheet, Text } from 'react-native';
 import * as WebBrowser from 'expo-web-browser';
 import * as Linking from 'expo-linking';
 
@@ -55,9 +55,9 @@ import {
 } from '@/lib/auth-callback';
 
 const { GITHUB_OAUTH_CLIENT_ID, EXCHANGE_URL, REDIRECT_URI } = AUTH_CONSTANTS;
-// Same scopes we asked for originally. `read:user` + `user:email` for identity,
-// `public_repo` so we can later list the user's repos to track.
-const GITHUB_SCOPES = ['read:user', 'user:email', 'public_repo'];
+// Read-only identity scopes. Public repos and commits need no scope at all;
+// don't add `public_repo`, which would let our stored tokens WRITE to users' repos.
+const GITHUB_SCOPES = ['read:user', 'user:email'];
 
 // Ensure WebBrowser is ready to complete the auth session handoff.
 // This is safe to call multiple times.
@@ -134,7 +134,10 @@ export function SignInWithGitHub() {
     authHandlerRef.current = {
       processUrl: async (url: string) => {
         if (__DEV__) console.log('[codetrail] Linking event fired, processing URL:', url);
-        await processAuthCallback(url, { setLoading });
+        const outcome = await processAuthCallback(url, { setLoading });
+        if (outcome.kind === 'error') {
+          Alert.alert('Sign-in could not complete', outcome.message);
+        }
       },
     };
     if (__DEV__) console.log('[codetrail] starting WebBrowser.openAuthSessionAsync');

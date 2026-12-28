@@ -70,6 +70,7 @@ GitHub OAuth apps require HTTPS callback URLs (not custom schemes). The Worker a
 
 - Use `npx tsc --noEmit` for typecheck
 - Use `npx expo lint` for linting
+- Use `npm test` for tests (covers the app and both Workers; run `npm ci` in each Worker folder first)
 - Write tests next to source as `*.test.ts` (when adding tests)
 - Use server timestamps for any time-sensitive data (`serverTimestamp()` from `firebase/firestore`)
 - Keep functions small and focused
@@ -78,7 +79,7 @@ GitHub OAuth apps require HTTPS callback URLs (not custom schemes). The Worker a
 
 - Don't run `eas build` directly — let user trigger
 - Don't push to GitHub without explicit user approval
-- Don't modify `firestore.rules` without testing locally first
+- Don't modify `firestore.rules` without testing locally first (`npm run test:rules`, needs Java 21+)
 - Don't bump Expo SDK version without checking all native modules
 - Don't add new top-level dependencies without checking if it's already in the dep tree
 - Don't use `makeRedirectUri` for OAuth callbacks (GitHub rejects custom schemes)
@@ -118,6 +119,8 @@ codetrail/
 npx expo start --tunnel       # Start Metro with ngrok tunnel
 npx tsc --noEmit              # Typecheck
 npx expo lint                 # Lint
+npm test                      # Tests
+npm run test:rules            # Firestore rules tests (emulator)
 
 # Build (USER TRIGGERS)
 eas build --profile development --platform android
@@ -141,6 +144,7 @@ cd cloudflare-worker-notifications && npx wrangler deploy
 
 - Phase 2.7 push notifications: **paused** for orchestrator migration
 - Build #6 APK is the latest working APK
-- Last blocker: FCM V1 service account JSON upload to Expo project dashboard (5 min user task)
+- Notification Worker and streak fixes are in the repo; both Workers need a redeploy
+- Remaining user task: FCM V1 service account JSON upload to Expo project dashboard (5 min user task)
 
 See `Hermes/CodeTrail 2.7 - Handoff Notes.md` in the vault for full resume context.

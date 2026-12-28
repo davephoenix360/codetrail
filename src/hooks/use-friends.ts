@@ -1,8 +1,7 @@
 /**
  * useFriends — auto-loading hook for the current user's friend list.
  *
- * Mirrors the pattern of useStreak / useAuth: subscribe to Firestore
- * once on mount, expose a refresh function for pull-to-refresh, and
+ * Reads the list whenever the screen gains focus, and exposes a refresh function for pull-to-refresh, and
  * surface loading/error states. Add/remove are passed-through to
  * firebase-friends so the caller can wire them to UI buttons.
  *
@@ -10,7 +9,7 @@
  * pull-to-refresh is enough for MVP. v2.0: onSnapshot for real-time
  * updates.
  */
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useState } from 'react';
 import { useFocusEffect } from 'expo-router';
 
 import {
@@ -42,7 +41,7 @@ export function useFriends(uid: string | null): UseFriendsResult {
   const refresh = useCallback(async () => {
     if (!uid) {
       setFriends([]);
-      setState('ready');
+      setState('loading');
       return;
     }
     setError(null);
@@ -57,7 +56,7 @@ export function useFriends(uid: string | null): UseFriendsResult {
     }
   }, [uid]);
 
-  // Auto-refresh when the screen comes into focus. This is how the
+  // Load on mount and whenever the screen comes back into focus. This is how the
   // /friends page picks up a friend that was added on /friends/add,
   // and how /repos picks up a friend that was added in any nested
   // route. Without this, the user has to pull-to-refresh to see
@@ -68,25 +67,16 @@ export function useFriends(uid: string | null): UseFriendsResult {
     }, [refresh]),
   );
 
-  // Also refresh on initial mount (covers screens that load before
-  // the focus effect fires — e.g. on cold start).
-  useEffect(() => {
-    void refresh();
-  }, [refresh]);
-
   const add = useCallback(
     async (resolved: ResolvedFriend) => {
       if (!uid) throw new Error('Not signed in.');
       if (friends.length >= FRIEND_CAP) {
         throw new Error(`You can follow up to ${FRIEND_CAP} friends. Remove one to add another.`);
       }
-      const friend = await addFriendOp(uid, resolved);
-      // Optimistic-ish: re-fetch the list so ordering by `addedAt desc`
-      // is correct. A single doc write is cheap.
-      await refresh();
-      return friend;
+      // The screen we return to reloads the list on focus.
+      return addFriendOp(uid, resolved);
     },
-    [uid, friends.length, refresh],
+    [uid, friends.length],
   );
 
   const remove = useCallback(

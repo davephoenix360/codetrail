@@ -33,10 +33,10 @@
  * Reference: https://docs.expo.dev/develop/development-builds/introduction/
  */
 import { useEffect, useRef } from 'react';
+import { Platform } from 'react-native';
 import * as Device from 'expo-device';
-import { doc, serverTimestamp, setDoc } from 'firebase/firestore';
 
-import { db } from './firebase';
+import { savePushRegistration } from './user-profile';
 
 // Lazy-load expo-notifications. Fails silently in Expo Go (SDK 53+).
 // `typeof import(...)` gives us the module's type without triggering
@@ -46,7 +46,7 @@ let _Notifications: NotificationsModule | null = null;
 try {
   // eslint-disable-next-line @typescript-eslint/no-require-imports
   _Notifications = require('expo-notifications') as NotificationsModule;
-} catch (e) {
+} catch {
   if (__DEV__) {
     console.warn(
       '[notifications] expo-notifications not loaded (Expo Go SDK 53+ removed it). ' +
@@ -54,6 +54,9 @@ try {
     );
   }
 }
+
+/** Keep in step with cloudflare-worker-notifications/src/expo-push.ts. */
+const CHANNEL_ID = 'codetrail-hype';
 
 const pushAvailable = (): boolean => _Notifications !== null;
 
@@ -104,6 +107,15 @@ export async function registerForPushNotificationsAsync(): Promise<string | null
       console.log('[notifications] not a physical device — skipping push registration');
     }
     return null;
+  }
+
+  // Android files notifications under a channel, and the Worker sends to this
+  // one. Android 13+ may not show the permission prompt until it exists.
+  if (Platform.OS === 'android') {
+    await _Notifications.setNotificationChannelAsync(CHANNEL_ID, {
+      name: 'Streaks and check-ins',
+      importance: _Notifications.AndroidImportance.DEFAULT,
+    });
   }
 
   // Android 13+ requires POST_NOTIFICATIONS permission at runtime.
@@ -159,35 +171,28 @@ export function getDeviceTimezone(): string {
 }
 
 /**
- * Persist the push token + timezone to the user profile doc. The
- * server-side scheduler reads these fields to know who to send to
- * and when.
- *
- * Best-effort: a failed write doesn't throw — the user can still use
- * the app, they just won't get push notifications.
+ * Ask for permission if needed, then save this device's push token to the
+ * user's profile. Returns whether push is now on. Throws if the token can't
+ * be fetched or saved.
  */
-export async function persistPushRegistration(
-  uid: string,
-  token: string,
-  timezone: string,
-): Promise<void> {
+export async function enablePush(uid: string): Promise<boolean> {
+  const token = await registerForPushNotificationsAsync();
+  if (!token) return false;
+  await savePushRegistration(uid, token, getDeviceTimezone());
+  if (__DEV__) console.log('[notifications] persisted push token + timezone for', uid);
+  return true;
+}
+
+/** Whether notifications are allowed, or 'unknown' where push isn't available. */
+export async function getPushPermission(): Promise<'granted' | 'denied' | 'unknown'> {
+  if (!_Notifications) return 'unknown';
   try {
-    await setDoc(
-      doc(db, 'users', uid),
-      {
-        expoPushToken: token,
-        timezone,
-        pushRegisteredAt: serverTimestamp(),
-      },
-      { merge: true },
-    );
-    if (__DEV__) {
-      console.log('[notifications] persisted push token + timezone for', uid);
-    }
-  } catch (e) {
-    if (__DEV__) {
-      console.warn('[notifications] failed to persist push registration:', e);
-    }
+    const { granted } = (await _Notifications.getPermissionsAsync()) as unknown as {
+      granted: boolean;
+    };
+    return granted ? 'granted' : 'denied';
+  } catch {
+    return 'unknown';
   }
 }
 
@@ -230,13 +235,9 @@ export function usePushNotifications(uid: string | null): void {
     // Register the device for push. Fire-and-forget — registration
     // is best-effort; if it fails (permission denied, no device), the
     // user can still use the app.
-    void (async () => {
-      const token = await registerForPushNotificationsAsync();
-      if (token) {
-        const timezone = getDeviceTimezone();
-        await persistPushRegistration(uid, token, timezone);
-      }
-    })();
+    enablePush(uid).catch((e: unknown) => {
+      if (__DEV__) console.warn('[notifications] registration failed:', e);
+    });
 
     // Listener: a notification was received while the app was
     // foregrounded. Currently we just log it — the global

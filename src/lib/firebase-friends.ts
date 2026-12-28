@@ -6,12 +6,12 @@
  * GitHub). The `githubId` is the document ID so we can read/write
  * individual friends without subcollection queries.
  *
- * We also read `usersByLogin/{loginLowercased}` (public-read per
- * firestore.rules) to check whether a friend is on CodeTrail. That
- * gives us `isOnCodeTrail` + `friendUid` for deep-linking later.
+ * We also read the lookup index (see `codetrail-index.ts`) to check whether
+ * a friend is on CodeTrail. That gives us `isOnCodeTrail` + `friendUid` for
+ * deep-linking later.
  *
  * Design notes:
- *  - The friend list is small (MVP cap: 25). A simple `getDocs` on the
+ *  - The friend list is small (MVP cap: 25). A single read of the
  *    subcollection is fine. No pagination needed.
  *  - We don't enforce the 25-cap server-side (would need a counter or a
  *    security rule on write count). The UI enforces it on add.
@@ -23,8 +23,7 @@ import {
   collection,
   deleteDoc,
   doc,
-  getDoc,
-  getDocs,
+  getDocsFromServer,
   orderBy,
   query,
   serverTimestamp,
@@ -32,6 +31,7 @@ import {
   Timestamp,
 } from 'firebase/firestore';
 
+import { findCodeTrailUid } from './codetrail-index';
 import { db } from './firebase';
 import { getUserByLogin, GitHubApiError, type GitHubPublicUser } from './github-api';
 
@@ -81,22 +81,6 @@ function friendFromDoc(id: string, raw: FriendDocRaw): Friend {
 }
 
 /**
- * Check whether a GitHub login is on CodeTrail.
- *
- * Public-read on `usersByLogin/{loginLowercased}`. Returns the uid if
- * found, null otherwise. The login is case-insensitive (GitHub itself
- * is case-insensitive on uniqueness).
- */
-export async function lookupCodeTrailUidByLogin(
-  login: string,
-): Promise<string | null> {
-  const snap = await getDoc(doc(db, 'usersByLogin', login.toLowerCase()));
-  if (!snap.exists()) return null;
-  const data = snap.data() as { uid?: string };
-  return data.uid ?? null;
-}
-
-/**
  * Resolve a friend by GitHub login: looks up the GitHub profile, then
  * checks whether that login is on CodeTrail. Returns everything we need
  * to write the friend doc. Throws `GitHubApiError` with status 404 if
@@ -135,11 +119,11 @@ export async function resolveFriendByLogin(
   let isOnCodeTrail = false;
   let friendUid: string | null = null;
   try {
-    friendUid = await lookupCodeTrailUidByLogin(github.login);
+    friendUid = await findCodeTrailUid(github.id);
     isOnCodeTrail = friendUid !== null;
   } catch (e) {
     if (__DEV__) {
-      console.warn('[firebase-friends] lookupCodeTrailUidByLogin failed:', e);
+      console.warn('[firebase-friends] index lookup failed:', e);
     }
     // Fall through with isOnCodeTrail = false.
   }
@@ -197,9 +181,9 @@ export async function addFriend(
  * (newest first).
  *
  * Also reconciles stale `isOnCodeTrail` flags: for each friend stored
- * as off-CodeTrail, we re-check the public `usersByLogin` index. If
+ * as off-CodeTrail, we re-check the lookup index. If
  * they signed up for CodeTrail since being added (or if they were
- * added before their `usersByLogin` doc was written), we update the
+ * added before their index entry was written), we update the
  * friend doc in place and return the up-to-date list. Best-effort:
  * a failed lookup leaves the friend flagged as off-platform.
  */
@@ -208,14 +192,15 @@ export async function listFriends(uid: string): Promise<Friend[]> {
     collection(db, 'users', uid, 'friends'),
     orderBy('addedAt', 'desc'),
   );
-  const snap = await getDocs(q);
+  // From the server, so being offline is an error and not an empty list.
+  const snap = await getDocsFromServer(q);
   const list = snap.docs.map((d) => friendFromDoc(d.id, d.data() as FriendDocRaw));
   return await reconcileFriendIndex(uid, list);
 }
 
 /**
- * For each friend stored as off-CodeTrail, re-check the public
- * `usersByLogin` index and upgrade them in Firestore + the returned
+ * For each friend stored as off-CodeTrail, re-check the lookup
+ * index and upgrade them in Firestore + the returned
  * list if they've since signed up. Friends already flagged as
  * on-CodeTrail are returned unchanged. Best-effort: errors are
  * swallowed so a single broken lookup doesn't fail the whole list.
@@ -227,7 +212,7 @@ async function reconcileFriendIndex(uid: string, friends: Friend[]): Promise<Fri
   const upgrades = await Promise.all(
     offPlatform.map(async (friend) => {
       try {
-        const friendUid = await lookupCodeTrailUidByLogin(friend.login);
+        const friendUid = await findCodeTrailUid(friend.githubId);
         if (!friendUid) return null;
         const friendRef = doc(db, 'users', uid, 'friends', String(friend.githubId));
         await setDoc(

@@ -4,7 +4,7 @@
  * Text input for the username (with or without leading @). On submit:
  *  1. Resolve the GitHub profile (worker /user/lookup) — 404 if no
  *     such user
- *  2. Check if the user is on CodeTrail (public-read usersByLogin)
+ *  2. Check if the user is on CodeTrail (lookup index)
  *  3. Write the friend doc (users/{uid}/friends/{githubId})
  *  4. Navigate back to /friends
  *
@@ -14,7 +14,6 @@
 import { useCallback, useState } from 'react';
 import {
   ActivityIndicator,
-  Alert,
   KeyboardAvoidingView,
   Platform,
   Pressable,
@@ -108,7 +107,7 @@ export default function AddFriendScreen() {
             accessibilityLabel="GitHub username"
           />
           <ThemedText type="small" style={styles.hint}>
-            We'll show their recent ships on your /repos feed. They don't need to be on CodeTrail yet.
+            Their ships show up in your feed once they&apos;re on CodeTrail. You can add them before they join.
           </ThemedText>
 
           {error ? (

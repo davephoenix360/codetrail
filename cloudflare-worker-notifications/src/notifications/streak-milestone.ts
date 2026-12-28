@@ -10,9 +10,9 @@
 
 import type { EligibilityResult, NotificationSettings } from '../types';
 import { streakMilestoneCopy } from '../copy';
-import { localHour } from '../time';
+import { isCheckInHour } from '../time';
 
-const MILESTONES = [7, 14, 30, 60, 100, 365] as const;
+export const MILESTONES = [7, 14, 30, 60, 100, 365] as const;
 
 export function evaluateStreakMilestone(
   user: NotificationSettings,
@@ -24,21 +24,16 @@ export function evaluateStreakMilestone(
   if (!user.expoPushToken) {
     return { eligible: false, reason: 'no push token' };
   }
-  if (user.prefs.lowNoiseMode) {
-    return { eligible: false, reason: 'lowNoiseMode' };
-  }
+  // Milestones fire even in lowNoiseMode — that's what the mode is for.
 
-  // Find the highest unreached milestone the user is at or past.
-  const target = MILESTONES.find(
-    (m) => user.streakCurrent >= m && !user.milestonesCelebrated.includes(m),
-  );
-  if (!target) {
+  // The highest milestone the user is at or past.
+  const target = MILESTONES.filter((m) => user.streakCurrent >= m).pop();
+  if (!target || user.milestonesCelebrated.includes(target)) {
     return { eligible: false, reason: 'no unreached milestone' };
   }
 
   // Only send at the user's checkInTime — avoids waking them up at 3am.
-  const targetHour = parseInt(user.checkInTime.split(':')[0] ?? '20', 10);
-  if (localHour(now, user.timezone) !== targetHour) {
+  if (!isCheckInHour(user, now)) {
     return { eligible: false, reason: 'outside checkInTime window' };
   }
 
