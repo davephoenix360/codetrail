@@ -20,11 +20,19 @@ export function dailyCheckInCopy(streak: number): RenderedNotification {
   return {
     type: 'dailyCheckIn',
     title: 'CodeTrail',
-    body: pick([
-      `🔥 ${streak} day streak. What's today's build?`,
-      'Keep the flame alive — one commit counts.',
-      `You're ${streak} for ${streak}. Don't break the chain.`,
-    ]),
+    body: pick(
+      streak > 0
+        ? [
+            `🔥 ${streak} day streak. What's today's build?`,
+            'Keep the flame alive — one commit counts.',
+            `You're ${streak} for ${streak}. Don't break the chain.`,
+          ]
+        : [
+            "What's today's build?",
+            'One commit counts. Even a README.',
+            'Good day to start something. Ship one small thing.',
+          ],
+    ),
     data: { type: 'dailyCheckIn', deepLink: 'codetrail://repos' },
   };
 }
@@ -73,7 +81,7 @@ export function streakBrokenCopy(brokenLength: number): RenderedNotification {
     type: 'broken',
     title: 'Streak broken',
     body: pick([
-      'Your streak went dark yesterday. Get back on the horse — one commit counts.',
+      'We all hit resets. The next streak starts the moment you ship.',
       `${brokenLength}-day streak is gone. Start a new one today.`,
       'Streaks end. Builders don\'t. Ship something — even small.',
     ]),

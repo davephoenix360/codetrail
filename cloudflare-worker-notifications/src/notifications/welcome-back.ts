@@ -22,7 +22,12 @@ export function evaluateWelcomeBack(
   if (!user.expoPushToken) {
     return { eligible: false, reason: 'no push token' };
   }
-  // Welcome back fires even in lowNoiseMode — it's the one anti-dormant nudge.
+  if (user.prefs.lowNoiseMode) {
+    return { eligible: false, reason: 'lowNoiseMode' };
+  }
+  if (!user.lastSeenAt) {
+    return { eligible: false, reason: 'no recorded visit' };
+  }
 
   const daysSinceSeen = daysSince(user.lastSeenAt, now);
   if (daysSinceSeen < DORMANT_THRESHOLD_DAYS) {

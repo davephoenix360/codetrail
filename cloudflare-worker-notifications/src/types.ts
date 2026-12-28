@@ -15,7 +15,7 @@ export interface NotificationPrefs {
   welcomeBack: boolean;
   /** Deferred to v1.1 — kept here for forward compat. */
   friendActivity: boolean;
-  /** Pauses everything except broken + welcome-back. */
+  /** Pauses everything except milestones, as the app's Settings screen says. */
   lowNoiseMode: boolean;
 }
 
@@ -39,8 +39,13 @@ export interface NotificationSettings {
   lastSeenAt: number;
   /** "YYYY-MM-DD" user-local — last day a tracked repo had a commit. */
   lastShipDate: string | null;
-  /** Mirrors lib/streak.ts streakCurrent. */
+  /** Current streak. As saved by the app until streak.ts brings it up to date. */
   streakCurrent: number;
+  /** Length of the streak that just ended; 0 if it's alive or already reset. */
+  brokenStreakLength: number;
+  /** For checking recent commits on GitHub. Never log the token. */
+  login: string | null;
+  githubAccessToken: string | null;
 }
 
 /** A rendered notification ready to send. */

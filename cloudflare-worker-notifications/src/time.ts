@@ -44,6 +44,14 @@ export function localHour(d: Date, timezone: string): number {
   return Number(hour);
 }
 
+/** True during the hour the user picked for their daily check-in. */
+export function isCheckInHour(
+  user: { checkInTime: string; timezone: string },
+  now: Date,
+): boolean {
+  return localHour(now, user.timezone) === parseInt(user.checkInTime, 10);
+}
+
 /** Days since the given epoch (rounded down). */
 export function daysSince(epoch: number, now: Date): number {
   return Math.floor((now.getTime() - epoch) / (1000 * 60 * 60 * 24));

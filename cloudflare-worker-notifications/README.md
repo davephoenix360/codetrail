@@ -2,28 +2,37 @@
 
 Cloudflare Worker scheduler for CodeTrail Phase 2.7 hype-man push notifications.
 
-**Status:** Scaffold (not yet deployed).
+**Status:** First version deployed 2026-07-04. The fixes since then need a redeploy.
 
 ## What it does
 
-Runs on an hourly cron trigger. For each user with notification settings:
+Runs on an hourly cron trigger. For each user with a push token:
 
-1. Evaluates eligibility for 4 notification types (daily check-in, streak milestone, streak broken, welcome back)
-2. Batches all eligible messages and sends via Expo Push API
-3. Marks each sent notification's `lastSentAt` in Firestore (idempotency)
-4. Clears invalid push tokens (DeviceNotRegistered responses)
+1. During the user's check-in hour, brings their streak up to date with one GitHub commit search
+2. Picks at most one of: streak milestone, streak broken, welcome back, daily check-in
+3. Batches all eligible messages and sends via Expo Push API
+4. Marks each notification Expo accepted in Firestore's `lastSentAt` (idempotency)
+5. Clears invalid push tokens (DeviceNotRegistered responses)
 
 ## Why a separate Worker
 
 The existing `codetrail-oauth` worker is HTTP-only and has a different
 secret rotation cadence. This Worker is cron-only, talks to Firestore
-+ Expo (not GitHub), and has a longer-lived service account. Separation
++ Expo (plus a read-only GitHub commit search), and has a longer-lived service account. Separation
 of concerns → independent deploy, independent secrets.
 
 ## Architecture
 
 See `Hermes/CodeTrail - 2.7 Notifications - Server Design.md` in the
 Obsidian vault for the full design doc.
+
+## Known limits
+
+- Each user in their check-in hour costs about 4 outgoing requests. Check this
+  against your Cloudflare plan's per-run subrequest limit before inviting many
+  testers.
+- `/test` only proves delivery. It skips the user query and eligibility checks,
+  which `npm test` (from the repo root) covers.
 
 ## Setup
 

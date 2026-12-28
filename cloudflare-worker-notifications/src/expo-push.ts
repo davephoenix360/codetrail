@@ -40,6 +40,12 @@ interface ExpoPushTicket {
   };
 }
 
+export interface SendItem {
+  uid: string;
+  token: string;
+  notification: RenderedNotification;
+}
+
 interface SendContext {
   projectId: string;
   accessToken: string;
@@ -48,6 +54,8 @@ interface SendContext {
 }
 
 interface SendResult {
+  /** The items Expo accepted. Only these may be marked as sent. */
+  delivered: SendItem[];
   sent: number;
   failed: number;
   cleared: number;
@@ -67,15 +75,16 @@ function isExpoPushToken(token: string): boolean {
  * 429 backoff.
  */
 export async function sendNotifications(
-  items: Array<{ uid: string; token: string; notification: RenderedNotification }>,
+  items: SendItem[],
   ctx: SendContext,
 ): Promise<SendResult> {
-  const result: SendResult = { sent: 0, failed: 0, cleared: 0 };
+  const result: SendResult = { sent: 0, failed: 0, cleared: 0, delivered: [] };
 
   // Build messages, dropping any with invalid tokens (don't waste a chunk slot).
   const messages: ExpoPushMessage[] = [];
-  const tokenByMessageTo: string[] = [];
-  for (const { token, notification } of items) {
+  const itemByMessage: SendItem[] = [];
+  for (const item of items) {
+    const { token, notification } = item;
     if (!isExpoPushToken(token)) {
       console.warn(`expo-push: invalid token format, skipping uid=${notification.data?.uid ?? '?'}`);
       result.failed += 1;
@@ -90,7 +99,7 @@ export async function sendNotifications(
       priority: notification.type === 'broken' ? 'high' : 'normal',
       channelId: 'codetrail-hype',
     });
-    tokenByMessageTo.push(token);
+    itemByMessage.push(item);
   }
 
   // Chunk manually — same logic as expo.chunkPushNotifications.
@@ -132,6 +141,7 @@ export async function sendNotifications(
       const ticket = receipts.data[j]!;
       if (ticket.status === 'ok') {
         result.sent += 1;
+        result.delivered.push(itemByMessage[i + j]!);
         continue;
       }
 
@@ -141,11 +151,16 @@ export async function sendNotifications(
       // revoked notification permission. Clear the token so we don't
       // retry forever.
       if (ticket.details?.error === 'DeviceNotRegistered') {
-        const token = tokenByMessageTo[i + j]!;
+        const token = itemByMessage[i + j]!.token;
         const uid = ctx.tokenToUid(token);
         if (uid) {
-          await clearPushToken(ctx.projectId, uid, ctx.accessToken);
-          result.cleared += 1;
+          // Don't let a failed cleanup stop delivered items being marked.
+          try {
+            await clearPushToken(ctx.projectId, uid, ctx.accessToken);
+            result.cleared += 1;
+          } catch (err) {
+            console.error(`expo-push: could not clear token for ${uid}`, err);
+          }
         }
       }
     }

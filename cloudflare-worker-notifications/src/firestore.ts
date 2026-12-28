@@ -16,8 +16,8 @@
  *     - expoPushToken: string | null        ← set by notifications.ts on registration
  *     - timezone: string                   ← IANA, set on registration
  *     - streak: number                     ← current streak (days)
- *     - lastShippedAt: number | null       ← ms epoch
- *     - lastSeenAt: number                 ← ms epoch
+ *     - lastShippedAt: number | null       ← UTC midnight of the local ship date, ms epoch
+ *     - lastSeenAt: timestamp              ← server timestamp
  *     - notificationPrefs: { ... }         ← all the toggles + checkInTime
  *
  * The Worker also writes back its own state into the parent doc:
@@ -88,17 +88,12 @@ export async function getFirestoreAccessToken(
 }
 
 /**
- * List all users with notifications effectively enabled.
+ * List every user with a push token, along with their settings.
  *
- * Signal: `expoPushToken != null`. The app only writes the token after
- * the user grants notification permission, and `notificationPrefs` is
- * written alongside it (with sensible defaults). So a non-null token
- * means "user opted in" — exactly the set we want to iterate.
- *
- * We can't filter on `expoPushToken != null` directly in Firestore's
- * REST query (no inequality-on-string + null-check), so we filter on
- * `notificationPrefs.dailyCheckIn == true` and post-filter for token
- * presence.
+ * The app writes `expoPushToken` only once the user grants permission, so
+ * having one means "opted in". `> ''` matches any string and skips null
+ * and missing values. We can't filter on `notificationPrefs`: the app only
+ * saves it when a toggle is changed.
  *
  * In production, this should be paginated. For the MVP (under 1k users),
  * one page is fine.
@@ -120,9 +115,9 @@ export async function listAllUsersWithNotifications(
         from: [{ collectionId: 'users' }],
         where: {
           fieldFilter: {
-            field: { fieldPath: 'notificationPrefs.dailyCheckIn' },
-            op: 'EQUAL',
-            value: { booleanValue: true },
+            field: { fieldPath: 'expoPushToken' },
+            op: 'GREATER_THAN',
+            value: { stringValue: '' },
           },
         },
         limit: 1000,
@@ -138,17 +133,27 @@ export async function listAllUsersWithNotifications(
     document?: { name: string; fields: Record<string, unknown> };
   }>;
 
-  return docs
-    .filter(d => d.document)
-    .map(d => {
-      // Doc name: projects/{p}/databases/(default)/documents/users/{uid}
-      const uid = d.document!.name.split('/').pop()!;
-      const settings = parseUserDocForSettings(d.document!.fields);
-      // Post-filter: skip users without a push token.
-      if (!settings.expoPushToken) return null;
-      return { uid, settings };
-    })
-    .filter((x): x is { uid: string; settings: NotificationSettings } => x !== null);
+  return docs.flatMap(({ document }) => {
+    if (!document) return [];
+    // Doc name: projects/{p}/databases/(default)/documents/users/{uid}
+    const uid = document.name.split('/').pop()!;
+    return [{ uid, settings: parseUserDocForSettings(document.fields) }];
+  });
+}
+
+/** GitHub repo IDs the user tracks (the doc IDs of `trackedRepos`). */
+export async function listTrackedRepoIds(
+  projectId: string,
+  uid: string,
+  accessToken: string,
+): Promise<Set<number>> {
+  const url = `https://firestore.googleapis.com/v1/projects/${projectId}/databases/(default)/documents/users/${uid}/trackedRepos?pageSize=300&mask.fieldPaths=repoId`;
+  const res = await fetch(url, { headers: { Authorization: `Bearer ${accessToken}` } });
+  if (!res.ok) {
+    throw new Error(`Firestore list tracked repos failed: ${res.status} ${await res.text()}`);
+  }
+  const { documents = [] } = (await res.json()) as { documents?: Array<{ name: string }> };
+  return new Set(documents.map((d) => Number(d.name.split('/').pop())));
 }
 
 /**
@@ -214,13 +219,13 @@ export async function markNotificationSent(
 }
 
 /**
- * Append a milestone value to the celebrated array on the parent user
- * doc (idempotency for streak milestones — each value is sent exactly once).
+ * Add milestone values to the celebrated array on the parent user doc
+ * (idempotency for streak milestones — each value is sent at most once).
  */
-export async function recordMilestoneCelebrated(
+export async function recordMilestonesCelebrated(
   projectId: string,
   uid: string,
-  milestone: number,
+  milestones: number[],
   accessToken: string,
 ): Promise<void> {
   // Read-modify-write. Under heavy contention, switch to
@@ -228,7 +233,8 @@ export async function recordMilestoneCelebrated(
   const settings = await getNotificationSettings(projectId, uid, accessToken);
   if (!settings) return;
 
-  if (settings.milestonesCelebrated.includes(milestone)) return;
+  const celebrated = new Set([...settings.milestonesCelebrated, ...milestones]);
+  if (celebrated.size === settings.milestonesCelebrated.length) return;
 
   const url = `https://firestore.googleapis.com/v1/projects/${projectId}/databases/(default)/documents/users/${uid}?updateMask.fieldPaths=milestonesCelebrated`;
 
@@ -242,7 +248,7 @@ export async function recordMilestoneCelebrated(
       fields: {
         milestonesCelebrated: {
           arrayValue: {
-            values: [...settings.milestonesCelebrated, milestone].map(n => ({
+            values: [...celebrated].map(n => ({
               integerValue: String(n),
             })),
           },
@@ -297,7 +303,7 @@ type FirestoreValue =
   | { booleanValue: boolean }
   | { nullValue: null }
   | { timestampValue: string }
-  | { mapValue: { fields: Record<string, FirestoreValue> } }
+  | { mapValue: { fields?: Record<string, FirestoreValue> } }
   | { arrayValue: { values: FirestoreValue[] } };
 
 function parseValue<T>(v: FirestoreValue | undefined, fallback: T): T {
@@ -306,16 +312,23 @@ function parseValue<T>(v: FirestoreValue | undefined, fallback: T): T {
   if ('integerValue' in v) return Number(v.integerValue) as unknown as T;
   if ('booleanValue' in v) return v.booleanValue as unknown as T;
   if ('nullValue' in v) return null as unknown as T;
-  if ('timestampValue' in v) return v.timestampValue as unknown as T;
-  if ('mapValue' in v) return v.mapValue.fields as unknown as T;
-  if ('arrayValue' in v) return v.arrayValue.values as unknown as T;
   return fallback;
 }
 
+/** The raw (still enveloped) entries of a map field. */
+function mapFields(v: FirestoreValue | undefined): Record<string, FirestoreValue | undefined> {
+  return v && 'mapValue' in v ? (v.mapValue.fields ?? {}) : {};
+}
+
+/** Milliseconds from a server timestamp or a plain integer; 0 if absent. */
+function parseMillis(v: FirestoreValue | undefined): number {
+  if (v && 'timestampValue' in v) return Date.parse(v.timestampValue);
+  return parseValue<number>(v, 0) ?? 0;
+}
+
 function parseMap<T extends object>(v: FirestoreValue | undefined): T {
-  if (!v || !('mapValue' in v)) return {} as T;
   const out: Record<string, unknown> = {};
-  for (const [k, val] of Object.entries(v.mapValue.fields)) {
+  for (const [k, val] of Object.entries(mapFields(v))) {
     out[k] = parseValue(val, null);
   }
   return out as T;
@@ -336,6 +349,7 @@ function parseArray<T>(v: FirestoreValue | undefined, itemParse: (item: Firestor
  *   user.streak                 → settings.streakCurrent
  *   user.lastSeenAt             → settings.lastSeenAt
  *   user.lastShippedAt (ms)     → settings.lastShipDate (YYYY-MM-DD, user-local)
+ *   user.login, githubAccessToken → same names
  *   user.notificationPrefs.*    → settings.prefs.* + settings.checkInTime
  *   user.lastSentAt (Worker)    → settings.lastSentAt
  *   user.milestonesCelebrated   → settings.milestonesCelebrated
@@ -346,9 +360,8 @@ function parseUserDocForSettings(
   const f = fields as Record<string, FirestoreValue>;
 
   // notificationPrefs is a nested map; pull the bool toggles out of it.
-  const prefsMap = parseMap<Record<string, FirestoreValue>>(
-    f['notificationPrefs'] as FirestoreValue | undefined,
-  );
+  // Missing entries mean "never changed", so they take the app's defaults.
+  const prefsMap = mapFields(f['notificationPrefs']);
   const prefs = {
     dailyCheckIn: parseValue<boolean>(prefsMap['dailyCheckIn'], true),
     streakMilestones: parseValue<boolean>(prefsMap['streakMilestones'], true),
@@ -360,7 +373,7 @@ function parseUserDocForSettings(
 
   // checkInTime lives in notificationPrefs (per the app's contract).
   // Default to 20:00 if missing.
-  const checkInTime = parseValue<string>(prefsMap['checkInTime'] as FirestoreValue, '20:00');
+  const checkInTime = parseValue<string>(prefsMap['checkInTime'], '20:00');
 
   // Expo push token: app writes either a string or nullValue.
   const tokenField = f['expoPushToken'];
@@ -371,31 +384,22 @@ function parseUserDocForSettings(
   // then UTC.
   const timezone = parseValue<string>(
     f['timezone'] as FirestoreValue,
-    parseValue<string>(prefsMap['timezone'] as FirestoreValue, 'UTC'),
+    parseValue<string>(prefsMap['timezone'], 'UTC'),
   );
 
   // Streak: top-level, default 0.
   const streakCurrent = parseValue<number>(f['streak'] as FirestoreValue, 0);
 
   // lastSeenAt: top-level, default 0.
-  const lastSeenAt = parseValue<number>(f['lastSeenAt'] as FirestoreValue, 0);
+  const lastSeenAt = parseMillis(f['lastSeenAt']);
 
-  // lastShippedAt: top-level ms epoch. Convert to YYYY-MM-DD (user-local).
-  const lastShippedMs = parseValue<number | null>(
-    f['lastShippedAt'] as FirestoreValue,
-    null,
-  );
-  let lastShipDate: string | null = null;
-  if (lastShippedMs) {
-    const d = new Date(lastShippedMs);
-    // Use the user's timezone for the date string.
-    lastShipDate = new Intl.DateTimeFormat('en-CA', {
-      timeZone: timezone,
-      year: 'numeric',
-      month: '2-digit',
-      day: '2-digit',
-    }).format(d); // en-CA gives YYYY-MM-DD
-  }
+  // The app stores the user-local ship DATE as UTC midnight, so read it back
+  // in UTC. Converting to the user's timezone would shift it a day earlier
+  // anywhere west of UTC.
+  const lastShippedMs = parseValue<number | null>(f['lastShippedAt'], null);
+  const lastShipDate = lastShippedMs
+    ? new Date(lastShippedMs).toISOString().slice(0, 10)
+    : null;
 
   // Worker-only state: lastSentAt (per-type timestamps).
   const lastSentAt = parseMap<NotificationSettings['lastSentAt']>(
@@ -418,5 +422,8 @@ function parseUserDocForSettings(
     lastSeenAt,
     lastShipDate,
     streakCurrent,
+    brokenStreakLength: 0,
+    login: parseValue<string | null>(f['login'], null),
+    githubAccessToken: parseValue<string | null>(f['githubAccessToken'], null),
   };
 }

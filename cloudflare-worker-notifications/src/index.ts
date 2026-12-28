@@ -5,8 +5,9 @@
  *
  * Flow per invocation:
  *   1. Mint Firestore access token (cached per isolate).
- *   2. List all users with notifications enabled.
- *   3. For each user, evaluate each notification type's eligibility.
+ *   2. List all users with a push token.
+ *   3. For each user in their check-in hour, refresh the streak from GitHub.
+ *      Then pick at most one eligible notification.
  *   4. Batch all eligible notifications and send via Expo Push.
  *   5. Mark each sent notification's lastSentAt in Firestore.
  *   6. Log results.
@@ -18,15 +19,50 @@ import {
   listAllUsersWithNotifications,
   getNotificationSettings,
   markNotificationSent,
-  recordMilestoneCelebrated,
+  listTrackedRepoIds,
+  recordMilestonesCelebrated,
 } from './firestore';
-import { sendNotifications } from './expo-push';
+import { sendNotifications, type SendItem } from './expo-push';
+import { fetchShipDates, updateStreak, withoutStreak } from './streak';
+import { isCheckInHour } from './time';
 import { evaluateDailyCheckIn } from './notifications/daily-check-in';
-import { evaluateStreakMilestone } from './notifications/streak-milestone';
+import { evaluateStreakMilestone, MILESTONES } from './notifications/streak-milestone';
 import { evaluateStreakBroken } from './notifications/streak-broken';
 import { evaluateWelcomeBack } from './notifications/welcome-back';
 
-export {};
+/** The single most relevant notification for this user right now, if any. */
+function pickNotification(
+  user: NotificationSettings,
+  now: Date,
+): RenderedNotification | undefined {
+  return [
+    evaluateStreakMilestone(user, now),
+    evaluateStreakBroken(user, now),
+    evaluateWelcomeBack(user, now),
+    evaluateDailyCheckIn(user, now),
+  ].find((result) => result.eligible)?.notification;
+}
+
+/**
+ * Bring the streak up to date from GitHub. Skipped outside the user's
+ * check-in hour, when no streak-related notification can be sent.
+ */
+async function withCurrentStreak(
+  env: Env,
+  uid: string,
+  settings: NotificationSettings,
+  now: Date,
+  accessToken: string,
+): Promise<NotificationSettings> {
+  if (!isCheckInHour(settings, now)) return settings;
+  try {
+    const repoIds = await listTrackedRepoIds(env.FIRESTORE_PROJECT_ID, uid, accessToken);
+    return updateStreak(settings, await fetchShipDates(settings, repoIds, now), now);
+  } catch (err) {
+    console.warn(`notifications-scheduler: streak check failed for ${uid}`, String(err));
+    return withoutStreak(settings);
+  }
+}
 
 // Workers' default export — handles scheduled (cron) events AND HTTP requests.
 export default {
@@ -152,48 +188,26 @@ export default {
     try {
       const accessToken = await getFirestoreAccessToken(env.FIREBASE_SERVICE_ACCOUNT_JSON);
 
-      // For the MVP, we re-read each user's settings sub-doc. Production
-      // optimization: pre-fetch all in one query and skip the per-user
-      // round-trip. The list query above is the foundation; per-user
-      // fetch here is for clarity and to keep the patch operations tight.
-      //
-      // If user count grows past ~500, switch to a single runQuery that
-      // returns full sub-doc bodies (Firestore supports this with
-      // `select` fields or by reading the parent doc with a subcollection
-      // wildcard).
-
       const users = await listAllUsersWithNotifications(
         env.FIRESTORE_PROJECT_ID,
         accessToken,
       );
 
-      const sendQueue: Array<{
-        uid: string;
-        token: string;
-        notification: import('./types').RenderedNotification;
-      }> = [];
+      const sendQueue: SendItem[] = [];
       const tokenToUid = new Map<string, string>();
 
-      for (const { uid } of users) {
-        const settings = await getNotificationSettings(
-          env.FIRESTORE_PROJECT_ID,
-          uid,
-          accessToken,
-        );
-        if (!settings || !settings.expoPushToken) continue;
-
-        const eligible = [
-          evaluateDailyCheckIn(settings, now),
-          evaluateStreakMilestone(settings, now),
-          evaluateStreakBroken(settings, now),
-          evaluateWelcomeBack(settings, now),
-        ];
-
-        for (const result of eligible) {
-          if (result.eligible && result.notification) {
-            sendQueue.push({ uid, token: settings.expoPushToken, notification: result.notification });
+      for (const { uid, settings } of users) {
+        if (!settings.expoPushToken) continue;
+        try {
+          const current = await withCurrentStreak(env, uid, settings, now, accessToken);
+          const notification = pickNotification(current, now);
+          if (notification) {
+            sendQueue.push({ uid, token: settings.expoPushToken, notification });
             tokenToUid.set(settings.expoPushToken, uid);
           }
+        } catch (err) {
+          // One bad profile must not cost everyone else their notification.
+          console.error(`notifications-scheduler: skipped ${uid}`, err);
         }
       }
 
@@ -212,10 +226,10 @@ export default {
         tokenToUid: (token) => tokenToUid.get(token) ?? null,
       });
 
-      // Mark each sent notification's lastSentAt. We do this in a
+      // Mark each accepted notification's lastSentAt. We do this in a
       // best-effort loop — if one fails, the user might get a duplicate
       // next run (the eligibility check will catch it).
-      for (const item of sendQueue) {
+      for (const item of result.delivered) {
         try {
           await markNotificationSent(
             env.FIRESTORE_PROJECT_ID,
@@ -227,10 +241,12 @@ export default {
             // Extract the milestone value from the data payload.
             const value = Number(item.notification.data['value'] ?? '0');
             if (value > 0) {
-              await recordMilestoneCelebrated(
+              await recordMilestonesCelebrated(
                 env.FIRESTORE_PROJECT_ID,
                 item.uid,
-                value,
+                // Smaller ones count as celebrated too, or they'd follow
+                // on the next days.
+                MILESTONES.filter((m) => m <= value),
                 accessToken,
               );
             }
