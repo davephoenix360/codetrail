@@ -21,7 +21,7 @@
  * their world. UTC would push it to "tomorrow" for them, which feels
  * wrong and would break the streak at midnight UTC.
  */
-import { getRepoCommits } from './github-api';
+import { getRepoCommits, listMyRepos } from './github-api';
 import type { TrackedRepo } from './firebase-repos';
 
 export interface DailyCommitCount {
@@ -137,12 +137,14 @@ export async function loadStreak(
   options: LoadStreakOptions = {},
 ): Promise<StreakResult> {
   const timeZone = options.timeZone ?? Intl.DateTimeFormat().resolvedOptions().timeZone;
+  const pushDates = await loadPushDates(accessToken, trackedRepos, options.signal);
   let days = options.days ?? 30;
   for (;;) {
     const { result, reachesWindowEdge } = await loadWindow(
       accessToken,
       authorLogin,
       trackedRepos,
+      pushDates,
       days,
       timeZone,
       options.signal,
@@ -152,11 +154,62 @@ export async function loadStreak(
   }
 }
 
+/**
+ * How many commit requests to run at once. Android allows 5 connections per
+ * host, and the feed and repo picker need some of them.
+ */
+const MAX_PARALLEL_REQUESTS = 3;
+
+/**
+ * When each repo was last pushed to, so quiet repos can be skipped. Repos we
+ * have no date for are simply fetched, so a failure here is harmless.
+ */
+async function loadPushDates(
+  accessToken: string,
+  trackedRepos: TrackedRepo[],
+  signal: AbortSignal | undefined,
+): Promise<Map<number, string>> {
+  const dates = new Map<number, string>();
+  if (trackedRepos.length <= MAX_PARALLEL_REQUESTS) return dates;
+  try {
+    for (const repo of await listMyRepos(accessToken, signal)) {
+      if (repo.pushedAt) dates.set(repo.id, repo.pushedAt);
+    }
+  } catch {
+    // Fall back to fetching every repo.
+  }
+  return dates;
+}
+
+/**
+ * `Promise.allSettled` over `items`, running at most `limit` at a time.
+ * Rejects once `signal` is aborted, without starting anything else.
+ */
+async function settleInPool<T, R>(
+  items: T[],
+  limit: number,
+  signal: AbortSignal | undefined,
+  run: (item: T) => Promise<R>,
+): Promise<PromiseSettledResult<R>[]> {
+  const results: PromiseSettledResult<R>[] = [];
+  let next = 0;
+  const worker = async () => {
+    while (next < items.length && !signal?.aborted) {
+      const i = next++;
+      [results[i]] = await Promise.allSettled([run(items[i])]);
+    }
+  };
+  await Promise.all(Array.from({ length: limit }, worker));
+  if (signal?.aborted) throw new Error('Cancelled');
+  return results;
+}
+
 /** Load and aggregate one fixed window of `days` local calendar days. */
 async function loadWindow(
   accessToken: string,
   authorLogin: string,
   trackedRepos: TrackedRepo[],
+  pushDates: Map<number, string>,
   days: number,
   timeZone: string,
   signal: AbortSignal | undefined,
@@ -170,10 +223,19 @@ async function loadWindow(
   const [y, m, d] = sinceK.split('-').map(Number);
   const sinceIso = new Date(Date.UTC(y, m - 1, d - 1, 12, 0, 0)).toISOString();
 
-  // Fetch all repos' commits in parallel. Use Promise.allSettled so a
-  // single failure (e.g., a repo was deleted) doesn't kill the others.
-  const results = await Promise.allSettled(
-    trackedRepos.map(async (repo) => {
+  // No push since the window began means no commits inside it.
+  const activeRepos = trackedRepos.filter((repo) => {
+    const pushedAt = pushDates.get(repo.repoId);
+    return !pushedAt || pushedAt >= sinceIso;
+  });
+
+  // Failures are collected per repo, so one deleted repo doesn't kill the
+  // others.
+  const results = await settleInPool(
+    activeRepos,
+    MAX_PARALLEL_REQUESTS,
+    signal,
+    async (repo) => {
       if (signal?.aborted) {
         throw new Error('aborted');
       }
@@ -181,9 +243,9 @@ async function loadWindow(
       if (!owner || !name) {
         throw new Error(`Malformed repoFullName: ${repo.repoFullName}`);
       }
-      const commits = await getRepoCommits(accessToken, owner, name, authorLogin, sinceIso);
+      const commits = await getRepoCommits(accessToken, owner, name, authorLogin, sinceIso, signal);
       return { repo, commits };
-    }),
+    },
   );
 
   const firstFailure = results.find((r) => r.status === 'rejected');
@@ -201,7 +263,7 @@ async function loadWindow(
       // Pick the first failed repo (we don't know which one — but the
       // caller can use reposFailed to surface a hint)
       const idx = results.indexOf(result);
-      const repo = trackedRepos[idx];
+      const repo = activeRepos[idx];
       if (repo) reposFailed.push(repo.repoFullName);
       if (__DEV__) {
         const reason = result.reason instanceof Error ? result.reason.message : String(result.reason);

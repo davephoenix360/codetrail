@@ -45,15 +45,30 @@ import { GitHubApiError, listMyRepos, type GitHubRepo } from '@/lib/github-api';
 import { formatShareMessage } from '@/lib/streak';
 import { Colors, Radius, Spacing } from '@/constants/theme';
 
+const SLOW_SETUP_MS = 10_000;
+
 type LoadState = 'loading' | 'ready' | 'error';
 
 export default function ReposScreen() {
-  const { user, loading, isSignedIn, signOut, githubAccessToken, profileLoaded, userProfile, updateStreak, touchLastSeen } = useAuth();
+  const { user, loading, isSignedIn, signOut, githubAccessToken, userProfile, updateStreak, touchLastSeen } = useAuth();
 
   // Register for push notifications + set up tap/receive listeners.
   // The hook handles permission requests, device checks, and persistence
   // of the token + timezone to the user profile. Fires once per uid.
   usePushNotifications(user?.uid ?? null);
+
+  // Nothing here works without the GitHub token on the profile, so wait for
+  // it rather than showing sections that can only spin.
+  const waitingForToken = loading || !githubAccessToken;
+  const [slowSetup, setSlowSetup] = useState(false);
+  useEffect(() => {
+    if (!waitingForToken) return;
+    const timer = setTimeout(() => setSlowSetup(true), SLOW_SETUP_MS);
+    return () => {
+      clearTimeout(timer);
+      setSlowSetup(false);
+    };
+  }, [waitingForToken]);
 
   // Record each visit, including returns from the background, so the
   // "welcome back" push only goes to people who have really been away.
@@ -339,13 +354,20 @@ export default function ReposScreen() {
   }, [reloadTracked, refreshStreak, refreshFriends, refreshFeed]);
 
   // ---- Render: loading spinner until both auth + GitHub token are ready ----
-  if (loading || !profileLoaded) {
+  if (waitingForToken) {
     return (
-      <ThemedView style={styles.full}>
+      <ThemedView style={[styles.full, styles.center]}>
         <ActivityIndicator size="large" color={Colors.dark.accent} />
-        <ThemedText type="small" style={styles.muted}>
-          Setting up your dashboard…
+        <ThemedText type="small" style={[styles.muted, styles.spacedTop]}>
+          {slowSetup
+            ? 'This is taking longer than usual. Check your connection, or sign out and back in.'
+            : 'Setting up your dashboard…'}
         </ThemedText>
+        {slowSetup ? (
+          <Pressable onPress={signOut} accessibilityRole="button" style={styles.spacedTop}>
+            <ThemedText type="link">Sign out</ThemedText>
+          </Pressable>
+        ) : null}
       </ThemedView>
     );
   }

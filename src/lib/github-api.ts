@@ -42,6 +42,8 @@ export interface GitHubRepo {
   stars: number;
   updatedAt: string; // ISO 8601
   isPrivate: boolean;
+  /** Last push, ISO 8601. Missing if the deployed Worker predates it. */
+  pushedAt?: string | null;
 }
 
 // ---------------------------------------------------------------------------
@@ -63,7 +65,49 @@ export class GitHubApiError extends Error {
 // Core fetch helper
 // ---------------------------------------------------------------------------
 
-async function postToWorker<T>(path: string, body: Record<string, unknown>): Promise<T> {
+const TIMEOUT_MS = 20_000;
+/** The feed makes many GitHub calls on the Worker, so it gets longer. */
+const FEED_TIMEOUT_MS = 45_000;
+
+interface RequestOptions {
+  signal?: AbortSignal | undefined;
+  timeoutMs?: number;
+}
+
+async function postToWorker<T>(
+  path: string,
+  body: Record<string, unknown>,
+  { signal, timeoutMs = TIMEOUT_MS }: RequestOptions = {},
+): Promise<T> {
+  // React Native never times requests out itself, so a dropped connection
+  // would leave the screen loading forever.
+  const controller = new AbortController();
+  const cancel = () => controller.abort();
+  let timedOut = false;
+  const timer = setTimeout(() => {
+    timedOut = true;
+    cancel();
+  }, timeoutMs);
+  if (signal?.aborted) cancel();
+  signal?.addEventListener('abort', cancel);
+  try {
+    return await sendToWorker<T>(path, body, controller.signal);
+  } catch (e) {
+    if (timedOut) {
+      throw new GitHubApiError('That took too long. Check your connection and try again.');
+    }
+    throw e;
+  } finally {
+    clearTimeout(timer);
+    signal?.removeEventListener('abort', cancel);
+  }
+}
+
+async function sendToWorker<T>(
+  path: string,
+  body: Record<string, unknown>,
+  signal: AbortSignal,
+): Promise<T> {
   if (!EXCHANGE_URL) {
     throw new GitHubApiError('Worker URL is not configured (EXPO_PUBLIC_CODETRAIL_EXCHANGE_URL)');
   }
@@ -74,6 +118,7 @@ async function postToWorker<T>(path: string, body: Record<string, unknown>): Pro
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(body),
+      signal,
     });
   } catch (e) {
     // Network error (offline, DNS, etc.)
@@ -134,8 +179,11 @@ export async function getCurrentUser(accessToken: string): Promise<GitHubUser> {
  * List the authenticated user's public repos, sorted by most recently updated.
  * Returns up to 100 — for users with more, we'd need to paginate.
  */
-export async function listMyRepos(accessToken: string): Promise<GitHubRepo[]> {
-  return postToWorker<GitHubRepo[]>('/user/repos', { accessToken });
+export async function listMyRepos(
+  accessToken: string,
+  signal?: AbortSignal,
+): Promise<GitHubRepo[]> {
+  return postToWorker<GitHubRepo[]>('/user/repos', { accessToken }, { signal });
 }
 
 /**
@@ -164,14 +212,13 @@ export async function getRepoCommits(
   repo: string,
   author: string,
   since: string,
+  signal?: AbortSignal,
 ): Promise<GitHubCommitDate[]> {
-  return postToWorker<GitHubCommitDate[]>('/repos/commits', {
-    accessToken,
-    owner,
-    repo,
-    author,
-    since,
-  });
+  return postToWorker<GitHubCommitDate[]>(
+    '/repos/commits',
+    { accessToken, owner, repo, author, since },
+    { signal },
+  );
 }
 
 // ---------------------------------------------------------------------------
@@ -224,10 +271,14 @@ export async function getFriendFeed(
   }[],
   options: { days?: number; maxFriends?: number } = {},
 ): Promise<FeedResponse> {
-  return postToWorker<FeedResponse>('/friends/feed', {
-    accessToken,
-    friends,
-    ...(options.days !== undefined ? { days: options.days } : {}),
-    ...(options.maxFriends !== undefined ? { maxFriends: options.maxFriends } : {}),
-  });
+  return postToWorker<FeedResponse>(
+    '/friends/feed',
+    {
+      accessToken,
+      friends,
+      ...(options.days !== undefined ? { days: options.days } : {}),
+      ...(options.maxFriends !== undefined ? { maxFriends: options.maxFriends } : {}),
+    },
+    { timeoutMs: FEED_TIMEOUT_MS },
+  );
 }

@@ -38,7 +38,7 @@ import {
 type LoadState = 'loading' | 'ready' | 'saving' | 'error';
 
 export default function NotificationsScreen() {
-  const { user, reloadProfile } = useAuth();
+  const { user } = useAuth();
   const [state, setState] = useState<LoadState>('loading');
   const [prefs, setPrefs] = useState<NotificationPrefs | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -109,7 +109,6 @@ export default function NotificationsScreen() {
       if (token) {
         const timezone = getDeviceTimezone();
         await persistPushRegistration(user.uid, token, timezone);
-        await reloadProfile();
         setPushStatus('granted');
       } else {
         setPushStatus('denied');
@@ -118,7 +117,7 @@ export default function NotificationsScreen() {
       const message = e instanceof Error ? e.message : 'Could not enable notifications.';
       Alert.alert('Notifications', message);
     }
-  }, [user, reloadProfile]);
+  }, [user]);
 
   if (state === 'loading' || !prefs) {
     return (

@@ -119,6 +119,8 @@ export function useFeed({ uid, accessToken, friends }: UseFeedInput): UseFeedRes
         setState('empty');
         return;
       }
+      // `refresh` can't run yet; this effect runs again once the token arrives.
+      if (!accessToken) return;
       const cached = await getCachedFeed(uid);
       if (cancelled) return;
       if (cached) {
@@ -143,7 +145,7 @@ export function useFeed({ uid, accessToken, friends }: UseFeedInput): UseFeedRes
     // Intentionally only re-run on identity change. `refresh` is stable
     // via its useCallback deps; we don't want to re-fetch on every render.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [uid, friends.length === 0, friends.length]);
+  }, [uid, accessToken, friends.length]);
 
   return { state, entries, error, stale, refresh };
 }

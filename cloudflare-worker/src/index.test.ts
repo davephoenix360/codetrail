@@ -52,3 +52,15 @@ test('/repos/commits still reports other GitHub errors', async () => {
   vi.stubGlobal('fetch', async () => Response.json({}, { status: 401 }));
   expect((await requestCommits()).status).toBe(500);
 });
+
+test('/user/repos includes when each repo was last pushed to', async () => {
+  vi.stubGlobal('fetch', async () => Response.json([{ id: 1, pushed_at: '2026-01-02T00:00:00Z' }]));
+  const response = await worker.fetch(
+    new Request('https://worker.test/user/repos', {
+      method: 'POST',
+      body: JSON.stringify({ accessToken: 't' }),
+    }),
+    env,
+  );
+  expect(await response.json()).toMatchObject([{ id: 1, pushedAt: '2026-01-02T00:00:00Z' }]);
+});

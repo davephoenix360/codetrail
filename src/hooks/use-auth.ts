@@ -16,11 +16,12 @@
  */
 import { useCallback, useEffect, useState } from 'react';
 import { User, onAuthStateChanged, signOut as fbSignOut } from 'firebase/auth';
-import { doc, getDoc, serverTimestamp, setDoc } from 'firebase/firestore';
+import { doc, serverTimestamp, setDoc } from 'firebase/firestore';
 
 import { auth, db } from '@/lib/firebase';
 import { publishToIndex } from '@/lib/codetrail-index';
 import { UserProfile, StreakSnapshot } from '@/lib/account-types';
+import { watchProfile } from '@/lib/user-profile';
 
 const LOADING_TIMEOUT_MS = 10_000;
 
@@ -29,7 +30,6 @@ export function useAuth() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<Error | null>(null);
   const [userProfile, setUserProfile] = useState<UserProfile | null>(null);
-  const [profileLoaded, setProfileLoaded] = useState(false);
 
   // Subscribe to Firebase Auth state.
   useEffect(() => {
@@ -69,7 +69,6 @@ export function useAuth() {
         if (!u) {
           // Signed out — clear profile state.
           setUserProfile(null);
-          setProfileLoaded(false);
         }
         setUser(u);
         setLoading(false);
@@ -88,42 +87,13 @@ export function useAuth() {
     };
   }, []);
 
-  // When the Firebase user changes, load the user profile doc.
+  // Follow the user's profile doc for as long as they're signed in.
   useEffect(() => {
     if (!user) return;
-
-    let cancelled = false;
-    setProfileLoaded(false);
-
-    void (async () => {
-      try {
-        const profileSnap = await getDoc(doc(db, 'users', user.uid));
-        if (cancelled) return;
-
-        if (profileSnap.exists()) {
-          setUserProfile(profileSnap.data() as UserProfile);
-        } else {
-          // First sign-in: profile doesn't exist yet. The auth-callback
-          // handler is responsible for writing it. For now, leave it null
-          // and the consumer can render a "setting up" state.
-          if (__DEV__) {
-            console.log('[useAuth] no profile doc yet for uid', user.uid);
-          }
-          setUserProfile(null);
-        }
-        setProfileLoaded(true);
-      } catch (e) {
-        if (__DEV__) console.error('[useAuth] failed to load user profile:', e);
-        if (!cancelled) {
-          setError(e instanceof Error ? e : new Error(String(e)));
-          setProfileLoaded(true);
-        }
-      }
-    })();
-
-    return () => {
-      cancelled = true;
-    };
+    return watchProfile(user.uid, setUserProfile, (e) => {
+      if (__DEV__) console.error('[useAuth] failed to load user profile:', e);
+      setError(e);
+    });
   }, [user]);
 
   // Keep the user's lookup-index entry present and current. Sign-in writes
@@ -141,21 +111,6 @@ export function useAuth() {
       }
     });
   }, [uid, githubId, login, avatarUrl]);
-
-  /**
-   * Reload the user profile from Firestore. Call after any profile
-   * mutation (sign-in that wrote the profile, sign-out, etc.) to keep
-   * state in sync.
-   */
-  const reloadProfile = async (): Promise<void> => {
-    if (!user) return;
-    const profileSnap = await getDoc(doc(db, 'users', user.uid));
-    if (profileSnap.exists()) {
-      setUserProfile(profileSnap.data() as UserProfile);
-    } else {
-      setUserProfile(null);
-    }
-  };
 
   /**
    * Persist "last seen" timestamp. Called on app start and on significant
@@ -213,7 +168,6 @@ export function useAuth() {
 
     // Profile
     userProfile,
-    profileLoaded,
 
     // Token of the signed-in user's GitHub account (for GitHub API calls).
     // null until the profile is loaded, or if the user has no profile doc
@@ -221,7 +175,6 @@ export function useAuth() {
     githubAccessToken: userProfile?.githubAccessToken ?? null,
 
     // Actions
-    reloadProfile,
     touchLastSeen,
     signOut: () => fbSignOut(auth),
     updateStreak,

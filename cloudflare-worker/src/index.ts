@@ -633,6 +633,7 @@ interface GitHubRepoRaw {
   language: string | null;
   stargazers_count: number;
   updated_at: string;
+  pushed_at: string | null;
   private: boolean;
 }
 
@@ -661,6 +662,7 @@ async function handleListMyRepos(
       language: r.language,
       stars: r.stargazers_count,
       updatedAt: r.updated_at,
+      pushedAt: r.pushed_at,
       isPrivate: r.private,
     })),
   );

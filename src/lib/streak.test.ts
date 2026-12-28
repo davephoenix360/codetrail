@@ -90,6 +90,50 @@ describe('loadStreak history window', () => {
   });
 });
 
+describe('loadStreak requests', () => {
+  const many = Array.from({ length: 12 }, (_, i) => ({ ...repo(`a/r${i}`), repoId: i }));
+
+  /** Serves both endpoints and records which repos had their commits fetched. */
+  function stubWorker(pushedAt: (id: number) => string | undefined) {
+    const stats = { fetched: [] as string[], inFlight: 0, peak: 0 };
+    vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
+      if (url.endsWith('/user/repos')) {
+        return Response.json(many.map((r) => ({ id: r.repoId, pushedAt: pushedAt(r.repoId) })));
+      }
+      stats.fetched.push((JSON.parse(String(init.body)) as { repo: string }).repo);
+      stats.peak = Math.max(stats.peak, ++stats.inFlight);
+      await new Promise((resolve) => setTimeout(resolve, 1));
+      stats.inFlight--;
+      return Response.json([{ sha: 'x', date: NOW.toISOString() }]);
+    });
+    return stats;
+  }
+
+  test('skips repos with no pushes inside the window', async () => {
+    const stats = stubWorker((id) => (id < 2 ? NOW.toISOString() : '2020-01-01T00:00:00Z'));
+    const result = await loadStreak('t', 'me', many, { timeZone: 'UTC' });
+    expect(stats.fetched.sort()).toEqual(['r0', 'r1']);
+    expect(result.streak).toBe(1);
+    expect(result.reposFailed).toEqual([]);
+  });
+
+  test('fetches everything when push dates are unknown, leaving connections free', async () => {
+    const stats = stubWorker(() => undefined);
+    await loadStreak('t', 'me', many, { timeZone: 'UTC' });
+    expect(stats.fetched).toHaveLength(12);
+    expect(stats.peak).toBeLessThanOrEqual(3);
+  });
+
+  test('stops requesting once cancelled', async () => {
+    const stats = stubWorker(() => undefined);
+    const ac = new AbortController();
+    const load = loadStreak('t', 'me', many, { timeZone: 'UTC', signal: ac.signal });
+    setTimeout(() => ac.abort(), 0);
+    await expect(load).rejects.toThrow();
+    expect(stats.fetched.length).toBeLessThan(12);
+  });
+});
+
 describe('loadStreak failures', () => {
   test('rejects with the underlying message when every repo fails', async () => {
     stubCommits({ 'a/b': 'fail', 'a/c': 'fail' });
